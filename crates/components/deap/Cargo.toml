@@ -10,7 +10,7 @@ workspace = true
 mpz-core = { workspace = true }
 mpz-common = { workspace = true }
 mpz-vm-core = { workspace = true }
-rangeset = { workspace = true }
+rangeset = { git = "https://github.com/tlsnotary/tlsn-utils", rev = "16f2cf5795af04bfad26f716910c321d270eddc4" }
 thiserror = { workspace = true }
 serde = { workspace = true, features = ["derive"] }
 serio = { workspace = true }

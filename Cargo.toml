@@ -66,20 +66,20 @@ tlsn-sdk-core = { path = "crates/sdk-core" }
 tlsn-wasm = { path = "crates/wasm" }
 tlsn = { path = "crates/tlsn" }
 
-mpz-circuits = { git = "https://github.com/tlsnotary/mpz2", rev = "23e2cc08ed11ae86d71f72fb968f1273d70c9e88" }
-mpz-memory-core = { git = "https://github.com/tlsnotary/mpz2", rev = "23e2cc08ed11ae86d71f72fb968f1273d70c9e88" }
-mpz-common = { git = "https://github.com/tlsnotary/mpz2", rev = "23e2cc08ed11ae86d71f72fb968f1273d70c9e88" }
-mpz-core = { git = "https://github.com/tlsnotary/mpz2", rev = "23e2cc08ed11ae86d71f72fb968f1273d70c9e88" }
-mpz-vm-core = { git = "https://github.com/tlsnotary/mpz2", rev = "23e2cc08ed11ae86d71f72fb968f1273d70c9e88" }
-mpz-garble = { git = "https://github.com/tlsnotary/mpz2", rev = "23e2cc08ed11ae86d71f72fb968f1273d70c9e88" }
-mpz-garble-core = { git = "https://github.com/tlsnotary/mpz2", rev = "23e2cc08ed11ae86d71f72fb968f1273d70c9e88" }
-mpz-ole = { git = "https://github.com/tlsnotary/mpz2", rev = "23e2cc08ed11ae86d71f72fb968f1273d70c9e88" }
-mpz-ot = { git = "https://github.com/tlsnotary/mpz2", rev = "23e2cc08ed11ae86d71f72fb968f1273d70c9e88" }
-mpz-share-conversion = { git = "https://github.com/tlsnotary/mpz2", rev = "23e2cc08ed11ae86d71f72fb968f1273d70c9e88" }
-mpz-fields = { git = "https://github.com/tlsnotary/mpz2", rev = "23e2cc08ed11ae86d71f72fb968f1273d70c9e88" }
-mpz-zk = { git = "https://github.com/tlsnotary/mpz2", rev = "23e2cc08ed11ae86d71f72fb968f1273d70c9e88" }
-mpz-hash = { git = "https://github.com/tlsnotary/mpz2", rev = "23e2cc08ed11ae86d71f72fb968f1273d70c9e88", default-features = false }
-mpz-ideal-vm = { git = "https://github.com/tlsnotary/mpz2", rev = "23e2cc08ed11ae86d71f72fb968f1273d70c9e88" }
+mpz-circuits = { git = "https://github.com/tlsnotary/mpz2", rev = "f89ee690133a860851edd1ed4ee6a23cd8d9bfa1" }
+mpz-memory-core = { git = "https://github.com/tlsnotary/mpz2", rev = "f89ee690133a860851edd1ed4ee6a23cd8d9bfa1" }
+mpz-common = { git = "https://github.com/tlsnotary/mpz2", rev = "f89ee690133a860851edd1ed4ee6a23cd8d9bfa1" }
+mpz-core = { git = "https://github.com/tlsnotary/mpz2", rev = "f89ee690133a860851edd1ed4ee6a23cd8d9bfa1" }
+mpz-vm-core = { git = "https://github.com/tlsnotary/mpz2", rev = "f89ee690133a860851edd1ed4ee6a23cd8d9bfa1" }
+mpz-garble = { git = "https://github.com/tlsnotary/mpz2", rev = "f89ee690133a860851edd1ed4ee6a23cd8d9bfa1" }
+mpz-garble-core = { git = "https://github.com/tlsnotary/mpz2", rev = "f89ee690133a860851edd1ed4ee6a23cd8d9bfa1" }
+mpz-ole = { git = "https://github.com/tlsnotary/mpz2", rev = "f89ee690133a860851edd1ed4ee6a23cd8d9bfa1" }
+mpz-ot = { git = "https://github.com/tlsnotary/mpz2", rev = "f89ee690133a860851edd1ed4ee6a23cd8d9bfa1" }
+mpz-share-conversion = { git = "https://github.com/tlsnotary/mpz2", rev = "f89ee690133a860851edd1ed4ee6a23cd8d9bfa1" }
+mpz-fields = { git = "https://github.com/tlsnotary/mpz2", rev = "f89ee690133a860851edd1ed4ee6a23cd8d9bfa1" }
+mpz-zk = { git = "https://github.com/tlsnotary/mpz2", rev = "f89ee690133a860851edd1ed4ee6a23cd8d9bfa1" }
+mpz-hash = { git = "https://github.com/tlsnotary/mpz2", rev = "f89ee690133a860851edd1ed4ee6a23cd8d9bfa1", default-features = false }
+mpz-ideal-vm = { git = "https://github.com/tlsnotary/mpz2", rev = "f89ee690133a860851edd1ed4ee6a23cd8d9bfa1" }
 
 futures-plex = { git = "https://github.com/tlsnotary/tlsn-utils", rev = "3e4c31e9e40f514f0fe534daa3189d00e12c7a17" }
 rangeset = { version = "0.4" }
