@@ -1,5 +1,7 @@
 use derive_builder::Builder;
 use hmac_sha256::NetworkMode;
+use key_exchange::Curve;
+use tls_core::msgs::enums::NamedGroup;
 
 /// Number of TLS protocol bytes that will be sent.
 const PROTOCOL_DATA_SENT: usize = 32;
@@ -12,6 +14,23 @@ const PROTOCOL_RECORD_COUNT_SENT: usize = 2;
 /// Number of TLS protocol records that we need to allocate in addition
 /// to the application data records.
 const PROTOCOL_RECORD_COUNT_RECV: usize = 2;
+
+/// Returns the TLS named group for `curve`.
+pub(crate) fn named_group_from_curve(curve: Curve) -> NamedGroup {
+    match curve {
+        Curve::P256 => NamedGroup::secp256r1,
+        Curve::P384 => NamedGroup::secp384r1,
+    }
+}
+
+/// Returns the key-exchange curve for a TLS named group.
+pub(crate) fn curve_from_named_group(group: NamedGroup) -> Option<Curve> {
+    match group {
+        NamedGroup::secp256r1 => Some(Curve::P256),
+        NamedGroup::secp384r1 => Some(Curve::P384),
+        _ => None,
+    }
+}
 
 /// Computes the record count configuration given the data volume.
 ///
@@ -62,6 +81,9 @@ pub struct Config {
     /// Network mode for the PRF.
     #[builder(setter(custom))]
     pub(crate) prf: NetworkMode,
+    /// Curves enabled for the key exchange.
+    #[builder(setter(custom))]
+    pub(crate) curves: Vec<Curve>,
 }
 
 impl Config {
@@ -69,12 +91,66 @@ impl Config {
     pub fn builder() -> ConfigBuilder {
         ConfigBuilder::default()
     }
+
+    /// Returns the exact number of COTs allocated by the DEAP MPC VM.
+    ///
+    /// Only inputs which are blind on the garbler or private on the evaluator
+    /// allocate COTs. For the record layer, each 16-byte GHASH key and J0
+    /// value is wrapped in a `OneTimePadShared`, which marks 16 bytes blind or
+    /// private on the relevant role. For the key exchange, two
+    /// `F::BYTE_SIZE`-byte shares are blind or private on each side.
+    ///
+    /// The plaintext/ciphertext buffers and the AES key/IV masks are private
+    /// on the leader and blind on the follower, so they do not allocate MPC
+    /// COTs.
+    pub fn deap_mpc_cot_budget(&self) -> usize {
+        // Two GHASH keys, plus one J0 value per sent and received record.
+        let record_bytes = 2 + self.max_sent_records + self.max_recv_records_online;
+        let record_cots = record_bytes * 16 * 8;
+
+        // Two key-exchange shares per party. Use the widest enabled curve,
+        // which is the worst case for the deferred key exchange.
+        let curve_bytes = self
+            .curves
+            .iter()
+            .map(|curve| curve.byte_size())
+            .max()
+            .unwrap_or(0);
+        let key_exchange_cots = 2 * curve_bytes * 8;
+
+        record_cots + key_exchange_cots
+    }
+
+    /// Returns the exact number of RCOTs required by one key-exchange COT
+    /// direction, summed over all enabled curves.
+    ///
+    /// The key exchange uses two share-conversion converters, one per RCOT
+    /// direction. Each converter performs two additive-to-multiplicative and
+    /// one multiplicative-to-additive conversion, i.e. three field elements.
+    /// Each field element consumes `F::BIT_SIZE` RCOTs.
+    ///
+    /// The curve is only selected online, so a one-shot COT clone is prepared
+    /// for every enabled curve.
+    pub fn key_exchange_cot_budget(&self) -> usize {
+        self.curves
+            .iter()
+            .map(|curve| 3 * curve.byte_size() * 8)
+            .sum()
+    }
 }
 
 impl ConfigBuilder {
     /// Optimizes the protocol for low bandwidth networks.
     pub fn low_bandwidth(&mut self) -> &mut Self {
         self.prf = Some(NetworkMode::Reduced);
+        self
+    }
+
+    /// Sets the curves enabled for the key exchange.
+    ///
+    /// Defaults to all supported curves.
+    pub fn curves(&mut self, curves: impl IntoIterator<Item = Curve>) -> &mut Self {
+        self.curves = Some(curves.into_iter().collect());
         self
     }
 
@@ -110,6 +186,14 @@ impl ConfigBuilder {
 
         let prf = self.prf.unwrap_or(NetworkMode::Normal);
 
+        let curves = self.curves.clone().unwrap_or_else(|| vec![Curve::P256]);
+
+        if curves.is_empty() {
+            return Err(ConfigBuilderError::ValidationError(
+                "at least one curve must be enabled".to_string(),
+            ));
+        }
+
         Ok(Config {
             defer_decryption,
             max_sent_records,
@@ -118,6 +202,7 @@ impl ConfigBuilder {
             max_recv_online,
             max_recv,
             prf,
+            curves,
         })
     }
 }
@@ -129,5 +214,91 @@ mod tests {
     #[test]
     fn test_default_record_count() {
         assert_eq!(default_record_count(1 << 15), 15);
+    }
+
+    #[test]
+    fn test_deap_mpc_cot_budget() {
+        let config = |curve| {
+            Config::builder()
+                .max_sent(0)
+                .max_recv_online(0)
+                .max_recv(0)
+                .max_sent_records(3)
+                .max_recv_records_online(5)
+                .curves([curve])
+                .build()
+                .unwrap()
+        };
+
+        // (2 GHASH keys + 3 sent + 5 received) * 16 bytes * 8 bits,
+        // plus two key-exchange shares of the curve's field size.
+        assert_eq!(config(Curve::P256).deap_mpc_cot_budget(), 1792);
+        assert_eq!(config(Curve::P384).deap_mpc_cot_budget(), 2048);
+
+        // Each key-exchange direction performs three share conversions,
+        // each consuming a full field element of RCOTs.
+        assert_eq!(config(Curve::P256).key_exchange_cot_budget(), 768);
+        assert_eq!(config(Curve::P384).key_exchange_cot_budget(), 1152);
+
+        // A key exchange is prepared for every enabled curve, so the budgets
+        // add up.
+        let both = Config::builder()
+            .max_sent(0)
+            .max_recv_online(0)
+            .max_recv(0)
+            .max_sent_records(3)
+            .max_recv_records_online(5)
+            .curves([Curve::P256, Curve::P384])
+            .build()
+            .unwrap();
+        assert_eq!(both.key_exchange_cot_budget(), 768 + 1152);
+        assert_eq!(both.deap_mpc_cot_budget(), 2048);
+    }
+
+    #[test]
+    fn test_named_group_roundtrip() {
+        for curve in [Curve::P256, Curve::P384] {
+            assert_eq!(
+                curve_from_named_group(named_group_from_curve(curve)),
+                Some(curve)
+            );
+        }
+    }
+
+    #[test]
+    fn test_unsupported_named_group() {
+        assert_eq!(curve_from_named_group(NamedGroup::secp521r1), None);
+    }
+
+    #[test]
+    fn test_curves_config() {
+        let default = Config::builder()
+            .max_sent(0)
+            .max_recv_online(0)
+            .max_recv(0)
+            .build()
+            .unwrap();
+        assert_eq!(default.curves, vec![Curve::P256]);
+
+        let configured = Config::builder()
+            .max_sent(0)
+            .max_recv_online(0)
+            .max_recv(0)
+            .curves([Curve::P256, Curve::P384])
+            .build()
+            .unwrap();
+        assert_eq!(configured.curves, vec![Curve::P256, Curve::P384]);
+
+        let err = Config::builder()
+            .max_sent(0)
+            .max_recv_online(0)
+            .max_recv(0)
+            .curves(std::iter::empty::<Curve>())
+            .build()
+            .unwrap_err();
+        assert!(
+            err.to_string()
+                .contains("at least one curve must be enabled")
+        );
     }
 }

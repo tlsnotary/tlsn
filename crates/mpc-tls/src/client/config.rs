@@ -50,8 +50,9 @@ pub trait ResolvesClientCert: Send + Sync {
 /// Making one of these can be expensive, and should be
 /// once per process rather than once per connection.
 ///
-/// The supported cipher suites, key exchange groups and protocol versions
-/// are fixed to what the MPC backend supports: they are not configurable.
+/// The supported cipher suites and protocol versions are fixed to what the
+/// MPC backend supports: they are not configurable here. Key-exchange groups
+/// are taken from the MPC-TLS configuration.
 ///
 /// # Defaults
 ///

@@ -657,6 +657,12 @@ impl State for ExpectServerDone {
                 }
             };
 
+        let server_key_share =
+            PublicKey::new(ecdh_params.curve_params.named_group, &ecdh_params.public.0);
+        cx.backend
+            .begin_key_exchange(st.randoms.server, server_key_share.clone())
+            .await?;
+
         let key_share = cx.backend.client_key_share()?;
         if key_share.group != ecdh_params.curve_params.named_group {
             return Err(Error::PeerMisbehavedError(
@@ -677,9 +683,6 @@ impl State for ExpectServerDone {
         emit_ccs(cx).await?;
 
         // 5e. Now commit secrets.
-        let server_key_share =
-            PublicKey::new(ecdh_params.curve_params.named_group, &ecdh_params.public.0);
-
         cx.backend
             .prepare_encryption(HandshakeData {
                 server_random: Random(st.randoms.server),

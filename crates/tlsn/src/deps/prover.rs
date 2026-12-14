@@ -4,7 +4,7 @@ use mpz_core::Block;
 use mpz_garble_core::Delta;
 use mpz_ot::{
     chou_orlandi as co, ferret, kos,
-    rcot::shared::{SharedRCOTReceiver, SharedRCOTSender},
+    rcot::shared::{SharedRCOTReceiver, SharedRCOTSender, SingleFlushRCOTSender},
 };
 use std::sync::Arc;
 use tlsn_core::config::tls_commit::{mpc::MpcTlsConfig, proxy::ProxyTlsConfig};
@@ -30,7 +30,7 @@ cfg_select! {
         use rand::RngExt;
 
         pub(crate) type ProverMpc =
-            Garbler<DerandCOTSender<SharedRCOTSender<kos::Sender<co::Receiver>, Block>>>;
+            Garbler<DerandCOTSender<SingleFlushRCOTSender<kos::Sender<co::Receiver>, Block>>>;
         pub(crate) type ProverZk =
             Prover<SharedRCOTReceiver<ferret::Receiver<kos::Receiver<co::Sender>>, bool, Block>>;
     }
@@ -53,6 +53,7 @@ impl ProverMpcDeps {
     pub(crate) fn new(config: &MpcTlsConfig, ctx: Context) -> Self {
         let mut rng = rand::rng();
         let delta = Delta::new(Block::random(&mut rng));
+        let mpc_tls_config = build_mpc_tls_config(config);
 
         let base_ot_send = co::Sender::default();
         let base_ot_recv = co::Receiver::default();
@@ -71,11 +72,16 @@ impl ProverMpcDeps {
         let rcot_send = SharedRCOTSender::new(rcot_send);
         let rcot_recv = SharedRCOTReceiver::new(rcot_recv);
 
-        let mpc =
-            cfg_select! {
-                tlsn_insecure => mpz_ideal_vm::IdealVm::new(),
-                _ => ProverMpc::new(DerandCOTSender::new(rcot_send.clone()), rng.random(), delta),
-            };
+        let mpc = cfg_select! {
+            tlsn_insecure => mpz_ideal_vm::IdealVm::new(),
+            _ => ProverMpc::new(
+                DerandCOTSender::new(
+                    rcot_send.clone_single_flush(mpc_tls_config.deap_mpc_cot_budget()),
+                ),
+                rng.random(),
+                delta,
+            ),
+        };
 
         let zk = cfg_select! {
             tlsn_insecure => mpz_ideal_vm::IdealVm::new(),
@@ -83,13 +89,7 @@ impl ProverMpcDeps {
         };
 
         let vm = Arc::new(Mutex::new(Deap::new(tlsn_deap::Role::Leader, mpc, zk)));
-        let mpc_tls = MpcTlsLeader::new(
-            build_mpc_tls_config(config),
-            ctx,
-            vm.clone(),
-            (rcot_send.clone(), rcot_send.clone(), rcot_send),
-            rcot_recv,
-        );
+        let mpc_tls = MpcTlsLeader::new(mpc_tls_config, ctx, vm.clone(), rcot_send, rcot_recv);
 
         Self {
             vm,

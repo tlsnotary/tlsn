@@ -6,25 +6,26 @@
 //! The protocol is described in
 //! <https://tlsnotary.org/docs/mpc/key_exchange>
 
-use crate::{KeyExchangeError, Role};
+use crate::{KeyExchangeError, KeyExchangeField, Role};
 use mpz_common::{Context, Flush};
-use mpz_fields::{Field, p256::P256};
 use mpz_share_conversion::{AdditiveToMultiplicative, MultiplicativeToAdditive, ShareConvert};
-use p256::EncodedPoint;
 
 /// Derives the x-coordinate share of an elliptic curve point.
-pub(crate) async fn derive_x_coord_share<C>(
+///
+/// `coords` are the affine `[x, y]` coordinates of the point.
+pub(crate) async fn derive_x_coord_share<F, Conv>(
     ctx: &mut Context,
     role: Role,
-    converter: &mut C,
-    share: EncodedPoint,
-) -> Result<P256, KeyExchangeError>
+    converter: &mut Conv,
+    coords: [F; 2],
+) -> Result<F, KeyExchangeError>
 where
-    C: ShareConvert<P256> + Flush + Send,
-    <C as AdditiveToMultiplicative<P256>>::Future: Send,
-    <C as MultiplicativeToAdditive<P256>>::Future: Send,
+    F: KeyExchangeField,
+    Conv: ShareConvert<F> + Flush + Send,
+    <Conv as AdditiveToMultiplicative<F>>::Future: Send,
+    <Conv as MultiplicativeToAdditive<F>>::Future: Send,
 {
-    let [x, y] = decompose_point(share)?;
+    let [x, y] = coords;
 
     // Follower negates their share coordinates.
     let inputs = match role {
@@ -72,28 +73,6 @@ where
     Ok(x_r)
 }
 
-/// Decomposes the x and y coordinates of a SEC1 encoded point.
-fn decompose_point(point: EncodedPoint) -> Result<[P256; 2], KeyExchangeError> {
-    // Coordinates are stored as big-endian bytes.
-    let mut x: [u8; 32] = (*point
-        .x()
-        .ok_or(KeyExchangeError::key("key share is an identity point"))?)
-    .into();
-    let mut y: [u8; 32] = (*point.y().ok_or(KeyExchangeError::key(
-        "key share is an identity point or compressed",
-    ))?)
-    .into();
-
-    // Reverse to little endian.
-    x.reverse();
-    y.reverse();
-
-    let x = P256::try_from(x).unwrap();
-    let y = P256::try_from(y).unwrap();
-
-    Ok([x, y])
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -108,6 +87,23 @@ mod tests {
     };
     use rand::{RngExt, SeedableRng, rngs::StdRng};
 
+    /// Decomposes the x and y coordinates of a SEC1 encoded point.
+    fn decompose_point<F: KeyExchangeField>(
+        point: EncodedPoint,
+    ) -> Result<[F; 2], KeyExchangeError> {
+        let x = point
+            .x()
+            .ok_or_else(|| KeyExchangeError::key("key share is an identity point"))?;
+        let y = point
+            .y()
+            .ok_or_else(|| KeyExchangeError::key("key share is an identity point or compressed"))?;
+
+        let x = F::from_be_bytes(x.as_slice())?;
+        let y = F::from_be_bytes(y.as_slice())?;
+
+        Ok([x, y])
+    }
+
     #[tokio::test]
     async fn test_point_addition() {
         let (mut ctx_a, mut ctx_b) = test_st_context(8);
@@ -121,15 +117,18 @@ mod tests {
 
         let p = add_curve_points(&p1, &p2);
 
+        let p1 = decompose_point::<P256>(p1).unwrap();
+        let p2 = decompose_point::<P256>(p2).unwrap();
+
         let (mut c_a, mut c_b) = ideal_share_convert(Block::ZERO);
 
         let (a, b) = tokio::try_join!(
-            derive_x_coord_share(&mut ctx_a, Role::Leader, &mut c_a, p1),
-            derive_x_coord_share(&mut ctx_b, Role::Follower, &mut c_b, p2)
+            derive_x_coord_share::<P256, _>(&mut ctx_a, Role::Leader, &mut c_a, p1),
+            derive_x_coord_share::<P256, _>(&mut ctx_b, Role::Follower, &mut c_b, p2)
         )
         .unwrap();
 
-        let [expected_x, _] = decompose_point(p).unwrap();
+        let [expected_x, _] = decompose_point::<P256>(p).unwrap();
 
         assert_eq!(expected_x, a + b);
     }
@@ -141,7 +140,7 @@ mod tests {
         let p_expected: [u8; 32] = rng.random();
         let p_expected = curve_point_from_be_bytes(p_expected);
 
-        let p256: [P256; 2] = decompose_point(p_expected).unwrap();
+        let p256: [P256; 2] = decompose_point::<P256>(p_expected).unwrap();
 
         let x: [u8; 32] = p256[0].to_be_bytes().try_into().unwrap();
         let y: [u8; 32] = p256[1].to_be_bytes().try_into().unwrap();

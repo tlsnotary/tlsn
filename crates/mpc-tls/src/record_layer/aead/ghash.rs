@@ -31,6 +31,14 @@ pub(crate) fn powers_for_len(len: usize) -> usize {
     (len.div_ceil(16) + 2).min(MAX_POWER).next_multiple_of(2)
 }
 
+/// Number of RCOTs GHASH needs for a record-length bound.
+///
+/// GHASH performs `max_power / 2` OLEs, each consuming one bit per field
+/// element (`Gf2_128::BIT_SIZE` RCOTs).
+pub(crate) fn rcot_count_for_len(len: usize) -> usize {
+    (powers_for_len(len) / 2) * <Gf2_128 as Field>::BIT_SIZE
+}
+
 #[async_trait]
 pub(crate) trait Ghash {
     /// Allocates resources needed for GHASH up to `max_power` exponents.
@@ -461,6 +469,21 @@ mod tests {
             assert!(powers_for_len(len) >= len.div_ceil(16) + 2);
             assert_eq!(powers_for_len(len) % 2, 0);
         }
+    }
+
+    #[test]
+    fn rcot_count_for_len_matches_powers() {
+        // Each pair of powers needs one OLE, and each OLE consumes one
+        // Gf2_128 field element of RCOTs.
+        assert_eq!(rcot_count_for_len(0), 128);
+        assert_eq!(rcot_count_for_len(16), 256);
+        for len in [0, 1, 15, 16, 17, 64, 855, 16 * 1024] {
+            assert_eq!(
+                rcot_count_for_len(len),
+                (powers_for_len(len) / 2) * <Gf2_128 as Field>::BIT_SIZE
+            );
+        }
+        assert_eq!(rcot_count_for_len(usize::MAX / 2), (MAX_POWER / 2) * 128);
     }
 
     #[test]

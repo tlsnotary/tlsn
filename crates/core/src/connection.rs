@@ -114,6 +114,8 @@ impl TryFrom<String> for DnsName {
 pub enum KeyType {
     /// secp256r1.
     SECP256R1 = 0x0017,
+    /// secp384r1.
+    SECP384R1 = 0x0018,
 }
 
 /// Signature algorithm used on the key exchange parameters.
@@ -213,6 +215,7 @@ impl ServerEphemKey {
     pub(crate) fn kx_params(&self) -> Vec<u8> {
         let group = match self.typ {
             KeyType::SECP256R1 => NamedGroup::secp256r1,
+            KeyType::SECP384R1 => NamedGroup::secp384r1,
         };
 
         let mut kx_params = Vec::new();
@@ -226,12 +229,14 @@ impl TryFrom<tls_core::key::PublicKey> for ServerEphemKey {
     type Error = &'static str;
 
     fn try_from(value: tls_core::key::PublicKey) -> Result<Self, Self::Error> {
-        let tls_core::msgs::enums::NamedGroup::secp256r1 = value.group else {
-            return Err("unsupported key type");
+        let typ = match value.group {
+            NamedGroup::secp256r1 => KeyType::SECP256R1,
+            NamedGroup::secp384r1 => KeyType::SECP384R1,
+            _ => return Err("unsupported key type"),
         };
 
         Ok(ServerEphemKey {
-            typ: KeyType::SECP256R1,
+            typ,
             key: value.key,
         })
     }
@@ -398,6 +403,19 @@ mod tests {
     use hex::FromHex;
     use rstest::*;
     use tlsn_data_fixtures::http::{request::GET_WITH_HEADER, response::OK_JSON};
+
+    #[test]
+    fn test_server_ephem_key_p384() {
+        let key = tls_core::key::PublicKey::new(NamedGroup::secp384r1, &[0x04u8; 97]);
+
+        let ephem = ServerEphemKey::try_from(key).unwrap();
+        assert_eq!(ephem.typ, KeyType::SECP384R1);
+
+        let params = ephem.kx_params();
+        let decoded = ServerECDHParams::read_bytes(&params).unwrap();
+        assert_eq!(decoded.curve_params.named_group, NamedGroup::secp384r1);
+        assert_eq!(decoded.public.0, vec![0x04u8; 97]);
+    }
 
     #[fixture]
     #[once]
