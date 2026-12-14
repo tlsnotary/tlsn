@@ -5,7 +5,7 @@ use mpz_core::Block;
 use mpz_garble_core::Delta;
 use mpz_ot::{
     chou_orlandi as co, ferret, kos,
-    rcot::shared::{SharedRCOTReceiver, SharedRCOTSender},
+    rcot::shared::{SharedRCOTReceiver, SharedRCOTSender, SingleFlushRCOTReceiver},
 };
 use std::sync::Arc;
 use tlsn_core::config::tls_commit::{mpc::MpcTlsConfig, proxy::ProxyTlsConfig};
@@ -30,7 +30,7 @@ cfg_select! {
         use mpz_zk::Verifier;
 
         pub(crate) type VerifierMpc = Evaluator<
-            DerandCOTReceiver<SharedRCOTReceiver<kos::Receiver<co::Sender>, bool, Block>>,
+            DerandCOTReceiver<SingleFlushRCOTReceiver<kos::Receiver<co::Sender>, bool, Block>>,
         >;
         pub(crate) type VerifierZk =
             Verifier<SharedRCOTSender<ferret::Sender<kos::Sender<co::Receiver>>, Block>>;
@@ -55,6 +55,7 @@ impl VerifierMpcDeps {
         let mut rng = rand::rng();
 
         let delta = Delta::random(&mut rng);
+        let mpc_tls_config = build_mpc_tls_config(config);
         let base_ot_send = co::Sender::default();
         let base_ot_recv = co::Receiver::default();
         let rcot_send = kos::Sender::new(
@@ -74,7 +75,9 @@ impl VerifierMpcDeps {
 
         let mpc = cfg_select! {
             tlsn_insecure => mpz_ideal_vm::IdealVm::new(),
-            _ => VerifierMpc::new(DerandCOTReceiver::new(rcot_recv.clone())),
+            _ => VerifierMpc::new(DerandCOTReceiver::new(
+                rcot_recv.clone_single_flush(mpc_tls_config.deap_mpc_cot_budget()),
+            )),
         };
 
         let zk = cfg_select! {
@@ -83,13 +86,7 @@ impl VerifierMpcDeps {
         };
 
         let vm = Arc::new(Mutex::new(Deap::new(tlsn_deap::Role::Follower, mpc, zk)));
-        let mpc_tls = MpcTlsFollower::new(
-            build_mpc_tls_config(config),
-            ctx,
-            vm.clone(),
-            rcot_send,
-            (rcot_recv.clone(), rcot_recv.clone(), rcot_recv),
-        );
+        let mpc_tls = MpcTlsFollower::new(mpc_tls_config, ctx, vm.clone(), rcot_send, rcot_recv);
 
         Self {
             vm,

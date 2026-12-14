@@ -113,10 +113,22 @@ mod tests {
         test_prf(NetworkMode::Normal, MSMode::Direct).await;
     }
 
+    #[tokio::test]
+    async fn test_prf_p384_pms() {
+        let mut rng = StdRng::seed_from_u64(2);
+        let pms: [u8; 48] = rng.random();
+        test_prf_with_pms(NetworkMode::Normal, MSMode::Standard, &pms).await;
+    }
+
     async fn test_prf(network: NetworkMode, ms_mode: MSMode) {
         let mut rng = StdRng::seed_from_u64(1);
-
         let pms: [u8; 32] = rng.random();
+        test_prf_with_pms(network, ms_mode, &pms).await;
+    }
+
+    async fn test_prf_with_pms(network: NetworkMode, ms_mode: MSMode, pms: &[u8]) {
+        let mut rng = StdRng::seed_from_u64(1);
+
         let client_random: [u8; 32] = rng.random();
         let server_random: [u8; 32] = rng.random();
         let session_hash: [u8; 32] = rng.random();
@@ -164,14 +176,17 @@ mod tests {
                 prf_follower.alloc_ms(&mut follower, follower_ms).unwrap(),
             )
         } else {
-            let leader_pms: Array<U8, 32> = leader.alloc().unwrap();
+            let mut pms_padded = [0u8; 64];
+            pms_padded[..pms.len()].copy_from_slice(pms);
+
+            let leader_pms: Array<U8, 64> = leader.alloc().unwrap();
             leader.mark_public(leader_pms).unwrap();
-            leader.assign(leader_pms, pms).unwrap();
+            leader.assign(leader_pms, pms_padded).unwrap();
             leader.commit(leader_pms).unwrap();
 
-            let follower_pms: Array<U8, 32> = follower.alloc().unwrap();
+            let follower_pms: Array<U8, 64> = follower.alloc().unwrap();
             follower.mark_public(follower_pms).unwrap();
-            follower.assign(follower_pms, pms).unwrap();
+            follower.assign(follower_pms, pms_padded).unwrap();
             follower.commit(follower_pms).unwrap();
 
             let leader_prf_out = prf_leader.alloc_pms(&mut leader, leader_pms).unwrap();

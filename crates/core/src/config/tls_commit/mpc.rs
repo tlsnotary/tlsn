@@ -2,6 +2,8 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::config::curve::Curves;
+
 // Default is 32 bytes to decrypt the TLS protocol messages.
 const DEFAULT_MAX_RECV_ONLINE: usize = 32;
 
@@ -26,6 +28,8 @@ pub struct MpcTlsConfig {
     defer_decryption_from_start: bool,
     /// Network settings.
     network: NetworkSetting,
+    /// Curves enabled for the key exchange.
+    curves: Curves,
 }
 
 impl MpcTlsConfig {
@@ -71,6 +75,11 @@ impl MpcTlsConfig {
     pub fn network(&self) -> NetworkSetting {
         self.network
     }
+
+    /// Returns the curves enabled for the key exchange.
+    pub fn curves(&self) -> Curves {
+        self.curves
+    }
 }
 
 fn validate(config: MpcTlsConfig) -> Result<MpcTlsConfig, MpcTlsConfigError> {
@@ -81,6 +90,14 @@ fn validate(config: MpcTlsConfig) -> Result<MpcTlsConfig, MpcTlsConfigError> {
                 "must be <= max_recv_data ({} > {})",
                 config.max_recv_data_online, config.max_recv_data
             ),
+        }
+        .into());
+    }
+
+    if config.curves.is_empty() {
+        return Err(ErrorRepr::InvalidValue {
+            name: "curves",
+            reason: "at least one curve must be enabled".to_string(),
         }
         .into());
     }
@@ -98,6 +115,7 @@ pub struct MpcTlsConfigBuilder {
     max_recv_records_online: Option<usize>,
     defer_decryption_from_start: Option<bool>,
     network: Option<NetworkSetting>,
+    curves: Option<Curves>,
 }
 
 impl MpcTlsConfigBuilder {
@@ -145,6 +163,14 @@ impl MpcTlsConfigBuilder {
         self
     }
 
+    /// Sets the curves enabled for the key exchange.
+    ///
+    /// Defaults to all supported curves. At least one curve must be enabled.
+    pub fn curves(mut self, curves: impl Into<Curves>) -> Self {
+        self.curves = Some(curves.into());
+        self
+    }
+
     /// Builds the configuration.
     pub fn build(self) -> Result<MpcTlsConfig, MpcTlsConfigError> {
         let Self {
@@ -155,6 +181,7 @@ impl MpcTlsConfigBuilder {
             max_recv_records_online,
             defer_decryption_from_start,
             network,
+            curves,
         } = self;
 
         let max_sent_data = max_sent_data.ok_or(ErrorRepr::MissingField {
@@ -168,6 +195,7 @@ impl MpcTlsConfigBuilder {
 
         let defer_decryption_from_start = defer_decryption_from_start.unwrap_or(true);
         let network = network.unwrap_or_default();
+        let curves = curves.unwrap_or_default();
 
         validate(MpcTlsConfig {
             max_sent_data,
@@ -177,6 +205,7 @@ impl MpcTlsConfigBuilder {
             max_recv_records_online,
             defer_decryption_from_start,
             network,
+            curves,
         })
     }
 }
@@ -221,6 +250,8 @@ mod unchecked {
         max_recv_records_online: Option<usize>,
         defer_decryption_from_start: bool,
         network: NetworkSetting,
+        #[serde(default)]
+        curves: Curves,
     }
 
     impl TryFrom<MpcTlsConfigUnchecked> for MpcTlsConfig {
@@ -235,7 +266,74 @@ mod unchecked {
                 max_recv_records_online: value.max_recv_records_online,
                 defer_decryption_from_start: value.defer_decryption_from_start,
                 network: value.network,
+                curves: value.curves,
             })
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::Curve;
+
+    #[test]
+    fn test_curves_config() {
+        let default = MpcTlsConfig::builder()
+            .max_sent_data(0)
+            .max_recv_data(64)
+            .build()
+            .unwrap();
+        assert_eq!(default.curves(), Curves::from(Curve::P256));
+
+        let configured = MpcTlsConfig::builder()
+            .max_sent_data(0)
+            .max_recv_data(64)
+            .curves([Curve::P256, Curve::P384])
+            .build()
+            .unwrap();
+        assert_eq!(
+            configured.curves(),
+            Curves::from([Curve::P256, Curve::P384])
+        );
+
+        let err = MpcTlsConfig::builder()
+            .max_sent_data(0)
+            .max_recv_data(64)
+            .curves(Curves::new())
+            .build()
+            .unwrap_err();
+        assert!(
+            err.to_string()
+                .contains("at least one curve must be enabled")
+        );
+    }
+
+    #[test]
+    fn test_curves_serde_roundtrip() {
+        let config = MpcTlsConfig::builder()
+            .max_sent_data(0)
+            .max_recv_data(64)
+            .curves(Curve::P384)
+            .build()
+            .unwrap();
+        let bytes = bincode::serialize(&config).unwrap();
+        let decoded: MpcTlsConfig = bincode::deserialize(&bytes).unwrap();
+        assert_eq!(decoded.curves(), Curves::from(Curve::P384));
+    }
+
+    #[test]
+    fn test_curves_serde_default() {
+        let legacy = r#"{
+            "max_sent_data": 0,
+            "max_sent_records": null,
+            "max_recv_data_online": 32,
+            "max_recv_data": 64,
+            "max_recv_records_online": null,
+            "defer_decryption_from_start": true,
+            "network": "Latency"
+        }"#;
+        let decoded: MpcTlsConfig = serde_json::from_str(legacy).unwrap();
+        assert_eq!(decoded.curves(), Curves::from(Curve::P256));
     }
 }

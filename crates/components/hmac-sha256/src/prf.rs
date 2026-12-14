@@ -60,8 +60,8 @@ impl Prf {
         }
     }
 
-    /// Allocates resources for the PRF, deriving the master secret from a
-    /// pre-master secret.
+    /// Allocates resources for the PRF, deriving the master secret from an
+    /// already padded pre-master secret.
     ///
     /// Use this when [`PrfConfig::ms`] is [`MSMode::Standard`] or
     /// [`MSMode::Extended`].
@@ -69,12 +69,12 @@ impl Prf {
     /// # Arguments
     ///
     /// * `vm` - Virtual machine.
-    /// * `pms` - The pre-master secret.
+    /// * `pms` - The pre-master secret, zero-padded to a 64-byte SHA-256 block.
     #[instrument(level = "debug", skip_all, err)]
     pub fn alloc_pms(
         &mut self,
         vm: &mut dyn Vm<Binary>,
-        pms: Array<U8, 32>,
+        pms: Array<U8, 64>,
     ) -> Result<PrfOutput, PrfError> {
         if matches!(self.config.ms, MSMode::Direct) {
             return Err(PrfError::config(
@@ -88,8 +88,8 @@ impl Prf {
 
         let pms: Vector<U8> = pms.into();
 
-        let outer_partial_pms = compute_partial(vm, pms, OPAD)?;
-        let inner_partial_pms = compute_partial(vm, pms, IPAD)?;
+        let outer_partial_pms = compute_partial_padded(vm, pms, OPAD)?;
+        let inner_partial_pms = compute_partial_padded(vm, pms, IPAD)?;
 
         let master_secret =
             InnerPrf::alloc_master_secret(self.config, vm, outer_partial_pms, inner_partial_pms)?;
@@ -394,19 +394,15 @@ fn get_server_finished_vd(
     Ok(sf_vd)
 }
 
-/// Depending on the provided `mask` computes and returns `outer_partial` or
-/// `inner_partial` for HMAC-SHA256.
+/// Pads `key` with zeros to the SHA-256 block size and XORs the HMAC pad mask
+/// into it.
 ///
-/// # Arguments
-///
-/// * `vm` - Virtual machine.
-/// * `key` - Key to pad and xor.
-/// * `mask`- Mask used for padding.
-fn compute_partial(
+/// Returns the 64-byte padded key block.
+fn compute_padded_key(
     vm: &mut dyn Vm<Binary>,
     key: Vector<U8>,
     mask: [u8; 64],
-) -> Result<Sha256, PrfError> {
+) -> Result<Vector<U8>, PrfError> {
     let xor = Arc::new(xor(8 * 64));
 
     let additional_len = 64 - key.len();
@@ -422,18 +418,68 @@ fn compute_partial(
     vm.assign(mask_ref, mask).map_err(PrfError::vm)?;
     vm.commit(mask_ref).map_err(PrfError::vm)?;
 
-    let xor = Call::builder(xor)
+    let call = Call::builder(xor)
         .arg(key)
         .arg(padding_ref)
         .arg(mask_ref)
         .build()
         .map_err(PrfError::vm)?;
-    let key_padded: Vector<U8> = vm.call(xor).map_err(PrfError::vm)?;
 
+    vm.call(call).map_err(PrfError::vm)
+}
+
+/// Initializes a SHA-256 state with an already padded HMAC key block.
+fn init_sha256_with_key_block(
+    vm: &mut dyn Vm<Binary>,
+    key_padded: &Vector<U8>,
+) -> Result<Sha256, PrfError> {
     let mut sha = Sha256::new_with_init(vm)?;
-    sha.update(&key_padded);
+    sha.update(key_padded);
     sha.compress(vm)?;
     Ok(sha)
+}
+
+/// Depending on the provided `mask` computes and returns `outer_partial` or
+/// `inner_partial` for HMAC-SHA256.
+///
+/// # Arguments
+///
+/// * `vm` - Virtual machine.
+/// * `key` - Key to pad and xor.
+/// * `mask`- Mask used for padding.
+fn compute_partial(
+    vm: &mut dyn Vm<Binary>,
+    key: Vector<U8>,
+    mask: [u8; 64],
+) -> Result<Sha256, PrfError> {
+    let key_padded = compute_padded_key(vm, key, mask)?;
+    init_sha256_with_key_block(vm, &key_padded)
+}
+
+/// Computes the partial HMAC-SHA256 state from a pre-padded 64-byte key block.
+///
+/// `key_padded` must already be exactly one SHA-256 block. The HMAC `mask` is
+/// applied directly, so no length-dependent padding or curve-specific branching
+/// is needed here.
+fn compute_partial_padded(
+    vm: &mut dyn Vm<Binary>,
+    key_padded: Vector<U8>,
+    mask: [u8; 64],
+) -> Result<Sha256, PrfError> {
+    let mask_ref: Array<U8, 64> = vm.alloc().map_err(PrfError::vm)?;
+    vm.mark_public(mask_ref).map_err(PrfError::vm)?;
+    vm.assign(mask_ref, mask).map_err(PrfError::vm)?;
+    vm.commit(mask_ref).map_err(PrfError::vm)?;
+
+    let call = Call::builder(Arc::new(xor(8 * 64)))
+        .arg(key_padded)
+        .arg(mask_ref)
+        .build()
+        .map_err(PrfError::vm)?;
+
+    let key_masked: Vector<U8> = vm.call(call).map_err(PrfError::vm)?;
+
+    init_sha256_with_key_block(vm, &key_masked)
 }
 
 fn merge_outputs(

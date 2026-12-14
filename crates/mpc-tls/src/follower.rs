@@ -1,27 +1,29 @@
 use crate::{
     Config, MpcTlsError, Role, SessionKeys, Vm,
+    config::curve_from_named_group,
     msg::{Message, ServerHello},
-    record_layer::{RecordLayer, aead::MpcAesGcm},
+    record_layer::{
+        RecordLayer,
+        aead::{MpcAesGcm, rcot_count_for_len},
+    },
     utils::{alloc_session, flush_prf, verify_transcript},
 };
 use hmac_sha256::{MSMode, Prf, PrfConfig};
-use ke::KeyExchange;
-use key_exchange::{self as ke, MpcKeyExchange};
+use key_exchange::{KeyExchange, PendingKeyExchange, PublicKey as KePublicKey};
 use mpz_common::{Context, Flush};
 use mpz_core::{Block, bitvec::BitVec};
-use mpz_memory_core::DecodeFutureTyped;
-use mpz_ole::{Receiver as OLEReceiver, Sender as OLESender};
+use mpz_memory_core::{Array, DecodeFutureTyped, binary::U8};
+use mpz_ole::Receiver as OLEReceiver;
 use mpz_ot::{
-    rcot::{RCOTReceiver, RCOTSender},
-    rot::{
-        any::{AnyReceiver, AnySender},
-        randomize::{RandomizeRCOTReceiver, RandomizeRCOTSender},
+    rcot::{
+        RCOTReceiver, RCOTSender,
+        shared::{SharedRCOTReceiver, SharedRCOTSender},
     },
+    rot::{any::AnyReceiver, randomize::RandomizeRCOTReceiver},
 };
-use mpz_share_conversion::{ShareConversionReceiver, ShareConversionSender};
+use mpz_share_conversion::ShareConversionReceiver;
 use serio::stream::IoStreamExt;
 use std::mem;
-use tls_core::msgs::enums::NamedGroup;
 use tlsn_core::{
     connection::{CertBinding, CertBindingV1_2, TlsVersion},
     transcript::TlsTranscript,
@@ -39,41 +41,43 @@ pub struct MpcTlsFollower {
 
 impl MpcTlsFollower {
     /// Creates a new follower.
-    pub fn new<CS, CR>(
+    pub fn new<TS, TR>(
         config: Config,
         ctx: Context,
         vm: Vm,
-        cot_send: CS,
-        cot_recv: (CR, CR, CR),
+        cot_send: SharedRCOTSender<TS, Block>,
+        cot_recv: SharedRCOTReceiver<TR, bool, Block>,
     ) -> Self
     where
-        CS: RCOTSender<Block> + Flush + Send + Sync + 'static,
-        CR: RCOTReceiver<bool, Block> + Flush + Send + Sync + 'static,
+        TS: RCOTSender<Block> + Flush + Send + Sync + 'static,
+        TR: RCOTReceiver<bool, Block> + Flush + Send + Sync + 'static,
     {
-        let mut rng = rand::rng();
+        // The key exchange prepares one-shot COT clones per configured curve;
+        // they are flushed during preprocessing and detach afterwards, so they
+        // cannot block later record-layer or VM flushes. The record-layer COTs
+        // stay as normal clones.
+        let enc_cot_recv = cot_recv.clone_single_flush(rcot_count_for_len(config.max_sent));
+        let dec_cot_recv = cot_recv.clone_single_flush(rcot_count_for_len(config.max_recv_online));
 
-        let ke = Box::new(MpcKeyExchange::new(
-            key_exchange::Role::Follower,
-            ShareConversionReceiver::new(OLEReceiver::new(AnyReceiver::new(
-                RandomizeRCOTReceiver::new(cot_recv.0),
-            ))),
-            ShareConversionSender::new(OLESender::new(
-                Block::random(&mut rng),
-                AnySender::new(RandomizeRCOTSender::new(cot_send)),
-            )),
-        )) as Box<dyn KeyExchange + Send + Sync>;
+        let ke: Box<dyn KeyExchange<Key = KePublicKey> + Send + Sync> =
+            Box::new(PendingKeyExchange::new(
+                key_exchange::Role::Follower,
+                config.curves.iter().copied(),
+                &cot_send,
+                &cot_recv,
+            ));
 
         let prf = Prf::new(PrfConfig::new(config.prf, MSMode::Standard));
 
         let encrypter = MpcAesGcm::new(
             ShareConversionReceiver::new(OLEReceiver::new(AnyReceiver::new(
-                RandomizeRCOTReceiver::new(cot_recv.1),
+                RandomizeRCOTReceiver::new(enc_cot_recv),
             ))),
             Role::Follower,
         );
         let decrypter = MpcAesGcm::new(
             ShareConversionReceiver::new(OLEReceiver::new(AnyReceiver::new(
-                RandomizeRCOTReceiver::new(cot_recv.2),
+                RandomizeRCOTReceiver::new(dec_cot_recv),
             ))),
             Role::Follower,
         );
@@ -104,7 +108,7 @@ impl MpcTlsFollower {
             return Err(MpcTlsError::state("must be in init state to allocate"));
         };
 
-        let (keys, cf_vd, sf_vd) = {
+        let (keys, cf_vd, sf_vd, pms_out) = {
             let mut vm = vm
                 .try_lock()
                 .map_err(|_| MpcTlsError::other("VM lock is held"))?;
@@ -121,6 +125,7 @@ impl MpcTlsFollower {
         self.state = State::Setup {
             vm,
             ke,
+            pms_out,
             prf,
             record_layer,
             cf_vd,
@@ -135,7 +140,8 @@ impl MpcTlsFollower {
     pub async fn preprocess(&mut self) -> Result<(), MpcTlsError> {
         let State::Setup {
             vm,
-            mut ke,
+            ke,
+            pms_out,
             prf,
             mut record_layer,
             cf_vd,
@@ -145,7 +151,7 @@ impl MpcTlsFollower {
             return Err(MpcTlsError::state("must be in setup state to preprocess"));
         };
 
-        let (ke, record_layer, _) = {
+        let (record_layer, ke, _) = {
             let mut vm = vm
                 .clone()
                 .try_lock_owned()
@@ -154,19 +160,18 @@ impl MpcTlsFollower {
                 .try_join3(
                     move |ctx| {
                         Box::pin(async move {
-                            ke.setup(ctx)
-                                .await
-                                .map(|_| ke)
-                                .map_err(MpcTlsError::preprocess)
-                        })
-                    },
-                    move |ctx| {
-                        Box::pin(async move {
                             record_layer
                                 .preprocess(ctx)
                                 .await
                                 .map(|_| record_layer)
                                 .map_err(MpcTlsError::preprocess)
+                        })
+                    },
+                    move |ctx| {
+                        Box::pin(async move {
+                            let mut ke = ke;
+                            ke.setup(ctx).await.map_err(MpcTlsError::preprocess)?;
+                            Ok(ke)
                         })
                     },
                     move |ctx| {
@@ -185,6 +190,7 @@ impl MpcTlsFollower {
         self.state = State::Ready {
             vm,
             ke,
+            pms_out,
             prf,
             record_layer,
             cf_vd,
@@ -199,7 +205,8 @@ impl MpcTlsFollower {
     pub async fn run(mut self) -> Result<(Context, TlsTranscript), MpcTlsError> {
         let State::Ready {
             vm,
-            mut ke,
+            ke,
+            pms_out,
             mut prf,
             mut record_layer,
             cf_vd: mut cf_vd_fut,
@@ -209,6 +216,7 @@ impl MpcTlsFollower {
             return Err(MpcTlsError::state("must be in ready state to run"));
         };
 
+        let mut ke = Some(ke);
         let mut client_random = None;
         let mut server_hello: Option<ServerHello> = None;
         // Time at which the server hello was received. This is the verifier's
@@ -242,23 +250,59 @@ impl MpcTlsFollower {
 
                     prf.set_server_random(hello.random)?;
 
-                    let NamedGroup::secp256r1 = hello.key.group else {
-                        return Err(MpcTlsError::hs("unsupported server key group"));
-                    };
+                    let curve = curve_from_named_group(hello.key.group)
+                        .ok_or_else(|| MpcTlsError::hs("unsupported server key group"))?;
 
-                    ke.set_server_key(
-                        p256::PublicKey::from_sec1_bytes(&hello.key.key)
-                            .map_err(|_| MpcTlsError::hs("failed to parse server key"))?,
-                    )?;
+                    let mut ke = ke
+                        .take()
+                        .ok_or_else(|| MpcTlsError::state("key exchange is not available"))?;
 
-                    let mut vm = vm
-                        .try_lock()
-                        .map_err(|_| MpcTlsError::other("VM lock is held"))?;
+                    ke.set_server_key(KePublicKey::new(curve, hello.key.key.clone()))?;
 
-                    ke.compute_shares(&mut self.ctx).await?;
-                    ke.assign(&mut (*vm))?;
+                    {
+                        let mut vm = vm
+                            .try_lock()
+                            .map_err(|_| MpcTlsError::other("VM lock is held"))?;
+                        ke.alloc_vm(&mut *vm, pms_out)?;
+                    }
 
-                    flush_prf(&mut prf, &mut *vm, &mut self.ctx).await?;
+                    let vm_join = vm.clone();
+                    let (_, mut ke) = self
+                        .ctx
+                        .try_join(
+                            move |ctx| {
+                                Box::pin(async move {
+                                    let mut vm = vm_join
+                                        .try_lock_owned()
+                                        .map_err(|_| MpcTlsError::other("VM lock is held"))?;
+                                    vm.preprocess(ctx).await.map_err(MpcTlsError::preprocess)?;
+
+                                    Ok::<_, MpcTlsError>(())
+                                })
+                            },
+                            move |ctx| {
+                                Box::pin(async move {
+                                    let mut ke = ke;
+                                    ke.compute_shares(ctx).await?;
+
+                                    Ok::<_, MpcTlsError>(ke)
+                                })
+                            },
+                        )
+                        .await
+                        .map_err(MpcTlsError::preprocess)??;
+
+                    {
+                        let mut vm = vm
+                            .try_lock()
+                            .map_err(|_| MpcTlsError::other("VM lock is held"))?;
+
+                        ke.assign(&mut *vm)?;
+                        vm.flush(&mut self.ctx)
+                            .await
+                            .map_err(MpcTlsError::preprocess)?;
+                        flush_prf(&mut prf, &mut *vm, &mut self.ctx).await?;
+                    }
 
                     ke.finalize().await?;
                     record_layer.setup(&mut self.ctx).await?;
@@ -373,16 +417,19 @@ impl MpcTlsFollower {
     }
 }
 
+type KeyExchangeBox = Box<dyn KeyExchange<Key = KePublicKey> + Send + Sync>;
+
 enum State {
     Init {
         vm: Vm,
-        ke: Box<dyn KeyExchange + Send + Sync + 'static>,
+        ke: KeyExchangeBox,
         prf: Prf,
         record_layer: RecordLayer,
     },
     Setup {
         vm: Vm,
-        ke: Box<dyn KeyExchange + Send + Sync + 'static>,
+        ke: KeyExchangeBox,
+        pms_out: Array<U8, 64>,
         prf: Prf,
         record_layer: RecordLayer,
         cf_vd: DecodeFutureTyped<BitVec, [u8; 12]>,
@@ -390,7 +437,8 @@ enum State {
     },
     Ready {
         vm: Vm,
-        ke: Box<dyn KeyExchange + Send + Sync + 'static>,
+        ke: KeyExchangeBox,
+        pms_out: Array<U8, 64>,
         prf: Prf,
         record_layer: RecordLayer,
         cf_vd: DecodeFutureTyped<BitVec, [u8; 12]>,

@@ -1,7 +1,9 @@
+use futures_rustls::rustls::NamedGroup;
 use tls_server_fixture::SERVER_DOMAIN;
 use tlsn::{
     Session,
     config::{
+        Curve, Curves,
         prover::ProverConfig,
         tls_commit::{mpc::MpcTlsConfig, proxy::ProxyTlsConfig},
         verifier::VerifierConfig,
@@ -9,17 +11,31 @@ use tlsn::{
     connection::{DnsName, ServerName},
     webpki::{CertificateDer, RootCertStore},
 };
-use tlsn_server_fixture::bind;
+use tlsn_server_fixture::bind_with_kx_group;
 use tlsn_server_fixture_certs::CA_CERT_DER;
 use tokio_util::compat::TokioAsyncReadCompatExt;
 use tracing::{info, warn};
 
 mod utils;
-use utils::{finish_prover, run_prover_mpc, run_prover_proxy, run_verifier};
+use utils::{finish_prover, link_pair, run_prover_mpc, run_prover_proxy, run_verifier};
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore]
 async fn test_mpc() {
+    test_mpc_with_curves(Curve::P256.into(), None).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore]
+async fn test_mpc_dual_curve_server_selects_p384() {
+    test_mpc_with_curves(
+        [Curve::P256, Curve::P384].into(),
+        Some(NamedGroup::secp384r1),
+    )
+    .await;
+}
+
+async fn test_mpc_with_curves(curves: Curves, server_kx_group: Option<NamedGroup>) {
     match tracing_subscriber::fmt::try_init() {
         Ok(_) => info!("set up tracing subscriber"),
         Err(_) => warn!("tracing subscriber already set up"),
@@ -39,10 +55,16 @@ async fn test_mpc() {
         .max_sent_records(MAX_SENT_RECORDS)
         .max_recv_data(MAX_RECV_DATA)
         .max_recv_records_online(MAX_RECV_RECORDS)
+        .curves(curves)
         .build()
         .unwrap();
 
-    let (prover_socket, verifier_socket) = tokio::io::duplex(2 << 23);
+    let (prover_socket, verifier_socket) = link_pair(
+        "TLSN_TOXIPROXY_MPC_LISTEN",
+        "TLSN_TOXIPROXY_MPC_UPSTREAM",
+        2 << 23,
+    )
+    .await;
     let mut session_p = Session::new(prover_socket.compat());
     let mut session_v = Session::new(verifier_socket.compat());
 
@@ -66,11 +88,16 @@ async fn test_mpc() {
     tokio::spawn(session_p_driver);
     tokio::spawn(session_v_driver);
 
-    let (client_socket, server_socket) = tokio::io::duplex(2 << 16);
-    let server_task = tokio::spawn(bind(server_socket.compat()));
+    let (client_socket, server_socket) = link_pair(
+        "TLSN_TOXIPROXY_SERVER_LISTEN",
+        "TLSN_TOXIPROXY_SERVER_UPSTREAM",
+        2 << 16,
+    )
+    .await;
+    let server_task = tokio::spawn(bind_with_kx_group(server_socket.compat(), server_kx_group));
 
     let prover_fut = async {
-        let prover = run_prover_mpc(config, prover, Some(client_socket)).await;
+        let prover = run_prover_mpc(config, prover, client_socket).await;
         finish_prover(prover).await
     };
 
@@ -134,7 +161,7 @@ async fn test_proxy() {
     tokio::spawn(session_v_driver);
 
     let (client_socket, server_socket) = tokio::io::duplex(2 << 16);
-    let server_task = tokio::spawn(bind(server_socket.compat()));
+    let server_task = tokio::spawn(bind_with_kx_group(server_socket.compat(), None));
 
     let prover_fut = async {
         let prover = run_prover_proxy(config, prover).await;

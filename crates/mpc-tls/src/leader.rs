@@ -1,25 +1,29 @@
 use crate::{
     Config, Role, SessionKeys, Vm,
+    config::{curve_from_named_group, named_group_from_curve},
     error::MpcTlsError,
     msg::{Decrypt, Encrypt, Message, ServerHello},
-    record_layer::{RecordLayer, aead::MpcAesGcm},
+    record_layer::{
+        RecordLayer,
+        aead::{MpcAesGcm, rcot_count_for_len},
+    },
     utils::{alloc_session, flush_prf, opaque_into_parts, verify_transcript},
 };
 use hmac_sha256::{MSMode, Prf, PrfConfig};
 use ke::KeyExchange;
-use key_exchange::{self as ke, MpcKeyExchange};
+use key_exchange::{self as ke, Curve as KeCurve, PendingKeyExchange, PublicKey as KePublicKey};
 use mpz_common::{Context, Flush};
 use mpz_core::{Block, bitvec::BitVec};
-use mpz_memory_core::DecodeFutureTyped;
-use mpz_ole::{Receiver as OLEReceiver, Sender as OLESender};
+use mpz_memory_core::{Array, DecodeFutureTyped, binary::U8};
+use mpz_ole::Sender as OLESender;
 use mpz_ot::{
-    rcot::{RCOTReceiver, RCOTSender},
-    rot::{
-        any::{AnyReceiver, AnySender},
-        randomize::{RandomizeRCOTReceiver, RandomizeRCOTSender},
+    rcot::{
+        RCOTReceiver, RCOTSender,
+        shared::{SharedRCOTReceiver, SharedRCOTSender},
     },
+    rot::{any::AnySender, randomize::RandomizeRCOTSender},
 };
-use mpz_share_conversion::{ShareConversionReceiver, ShareConversionSender};
+use mpz_share_conversion::ShareConversionSender;
 use serio::SinkExt;
 use tls_core::{
     cert::ServerCertDetails,
@@ -27,7 +31,7 @@ use tls_core::{
     key::PublicKey,
     msgs::{
         base::Payload,
-        enums::{ContentType, NamedGroup},
+        enums::ContentType,
         handshake::Random,
         message::{OpaqueMessage, PlainMessage},
     },
@@ -53,43 +57,47 @@ pub struct MpcTlsLeader {
 
 impl MpcTlsLeader {
     /// Creates a new leader instance.
-    pub fn new<CS, CR>(
+    pub fn new<TS, TR>(
         config: Config,
         ctx: Context,
         vm: Vm,
-        cot_send: (CS, CS, CS),
-        cot_recv: CR,
+        cot_send: SharedRCOTSender<TS, Block>,
+        cot_recv: SharedRCOTReceiver<TR, bool, Block>,
     ) -> Self
     where
-        CS: RCOTSender<Block> + Flush + Send + Sync + 'static,
-        CR: RCOTReceiver<bool, Block> + Flush + Send + Sync + 'static,
+        TS: RCOTSender<Block> + Flush + Send + Sync + 'static,
+        TR: RCOTReceiver<bool, Block> + Flush + Send + Sync + 'static,
     {
         let mut rng = rand::rng();
 
-        let ke = Box::new(MpcKeyExchange::new(
-            key_exchange::Role::Leader,
-            ShareConversionSender::new(OLESender::new(
-                Block::random(&mut rng),
-                AnySender::new(RandomizeRCOTSender::new(cot_send.0)),
-            )),
-            ShareConversionReceiver::new(OLEReceiver::new(AnyReceiver::new(
-                RandomizeRCOTReceiver::new(cot_recv),
-            ))),
-        )) as Box<dyn KeyExchange + Send + Sync>;
+        // The key exchange prepares one-shot COT clones per configured curve;
+        // they are flushed during preprocessing and detach afterwards, so they
+        // cannot block later record-layer or VM flushes. The record-layer COTs
+        // stay as normal clones.
+        let enc_cot_send = cot_send.clone_single_flush(rcot_count_for_len(config.max_sent));
+        let dec_cot_send = cot_send.clone_single_flush(rcot_count_for_len(config.max_recv_online));
+
+        let ke: Box<dyn KeyExchange<Key = KePublicKey> + Send + Sync> =
+            Box::new(PendingKeyExchange::new(
+                key_exchange::Role::Leader,
+                config.curves.iter().copied(),
+                &cot_send,
+                &cot_recv,
+            ));
 
         let prf = Prf::new(PrfConfig::new(config.prf, MSMode::Standard));
 
         let encrypter = MpcAesGcm::new(
             ShareConversionSender::new(OLESender::new(
                 Block::random(&mut rng),
-                AnySender::new(RandomizeRCOTSender::new(cot_send.1)),
+                AnySender::new(RandomizeRCOTSender::new(enc_cot_send)),
             )),
             Role::Leader,
         );
         let decrypter = MpcAesGcm::new(
             ShareConversionSender::new(OLESender::new(
                 Block::random(&mut rng),
-                AnySender::new(RandomizeRCOTSender::new(cot_send.2)),
+                AnySender::new(RandomizeRCOTSender::new(dec_cot_send)),
             )),
             Role::Leader,
         );
@@ -103,7 +111,8 @@ impl MpcTlsLeader {
                 core: Core {
                     ctx,
                     vm,
-                    ke,
+                    ke: Some(ke),
+                    pms_out: None,
                     prf,
                     record_layer,
                 },
@@ -120,20 +129,27 @@ impl MpcTlsLeader {
 
         let client_random = Random::new().expect("rng is available");
 
-        let (keys, cf_vd_fut, sf_vd_fut) = {
+        let (keys, cf_vd_fut, sf_vd_fut, pms_out) = {
             let mut vm = core
                 .vm
                 .try_lock()
                 .map_err(|_| MpcTlsError::other("VM lock is held"))?;
 
+            let ke = core
+                .ke
+                .as_mut()
+                .ok_or_else(|| MpcTlsError::state("key exchange is not available"))?;
+
             alloc_session(
                 &mut *vm,
                 &self.config,
-                &mut *core.ke,
+                &mut **ke,
                 &mut core.prf,
                 &mut core.record_layer,
             )?
         };
+
+        core.pms_out = Some(pms_out);
 
         self.state = State::Setup {
             core,
@@ -154,6 +170,7 @@ impl MpcTlsLeader {
                     mut ctx,
                     vm,
                     ke,
+                    pms_out,
                     mut prf,
                     record_layer,
                 },
@@ -170,17 +187,8 @@ impl MpcTlsLeader {
             .try_lock_owned()
             .map_err(|_| MpcTlsError::other("VM lock is held"))?;
 
-        let (ke, record_layer, _) = ctx
+        let (record_layer, ke, _) = ctx
             .try_join3(
-                move |ctx| {
-                    Box::pin(async move {
-                        let mut ke = ke;
-                        ke.setup(ctx)
-                            .await
-                            .map(|_| ke)
-                            .map_err(MpcTlsError::preprocess)
-                    })
-                },
                 move |ctx| {
                     Box::pin(async move {
                         let mut record_layer = record_layer;
@@ -189,6 +197,14 @@ impl MpcTlsLeader {
                             .await
                             .map(|_| record_layer)
                             .map_err(MpcTlsError::preprocess)
+                    })
+                },
+                move |ctx| {
+                    Box::pin(async move {
+                        let mut ke =
+                            ke.ok_or_else(|| MpcTlsError::state("key exchange is not available"))?;
+                        ke.setup(ctx).await.map_err(MpcTlsError::preprocess)?;
+                        Ok(ke)
                     })
                 },
                 move |ctx| {
@@ -216,13 +232,15 @@ impl MpcTlsLeader {
             core: Core {
                 ctx,
                 vm,
-                ke,
+                ke: Some(ke),
+                pms_out,
                 prf,
                 record_layer,
             },
             client_random,
             cf_vd_fut,
             sf_vd_fut,
+            client_key: None,
         };
 
         Ok(())
@@ -246,20 +264,120 @@ impl MpcTlsLeader {
         Ok(*client_random)
     }
 
+    /// Returns the curves enabled for the key exchange.
+    pub(crate) fn curves(&self) -> impl Iterator<Item = KeCurve> + '_ {
+        self.config.curves.iter().copied()
+    }
+
     /// Returns the client key share for the key exchange.
     pub(crate) fn client_key_share(&self) -> Result<PublicKey, MpcTlsError> {
-        let State::Ready { core, .. } = &self.state else {
+        let State::Ready { client_key, .. } = &self.state else {
             return Err(MpcTlsError::state(
                 "must be in ready state to get client key share",
             ));
         };
 
-        let pk = core.ke.client_key()?;
+        client_key
+            .clone()
+            .ok_or_else(|| MpcTlsError::state("client key share is not available"))
+    }
 
-        Ok(PublicKey::new(
-            NamedGroup::secp256r1,
-            &p256::EncodedPoint::from(pk).to_bytes(),
-        ))
+    /// Initializes the key exchange for the server-selected curve.
+    pub(crate) async fn begin_key_exchange(
+        &mut self,
+        server_random: [u8; 32],
+        server_key: PublicKey,
+    ) -> Result<(), MpcTlsError> {
+        let curve = curve_from_named_group(server_key.group)
+            .ok_or_else(|| MpcTlsError::hs("unsupported server public key group"))?;
+
+        let State::Ready {
+            core, client_key, ..
+        } = &mut self.state
+        else {
+            return Err(MpcTlsError::state(
+                "must be in ready state to begin key exchange",
+            ));
+        };
+
+        let mut ke = core
+            .ke
+            .take()
+            .ok_or_else(|| MpcTlsError::state("key exchange is not available"))?;
+
+        let pms_out = core
+            .pms_out
+            .ok_or_else(|| MpcTlsError::state("padded PMS output is not allocated"))?;
+
+        core.ctx
+            .io_mut()
+            .send(Message::ServerHello(ServerHello {
+                random: server_random,
+                key: server_key.clone(),
+            }))
+            .await?;
+
+        ke.set_server_key(KePublicKey::new(curve, server_key.key))?;
+
+        {
+            let mut vm = core
+                .vm
+                .try_lock()
+                .map_err(|_| MpcTlsError::other("VM lock is held"))?;
+            ke.alloc_vm(&mut *vm, pms_out)?;
+        }
+
+        let vm = core.vm.clone();
+        let (_, (mut ke, key_share)) = core
+            .ctx
+            .try_join(
+                move |ctx| {
+                    Box::pin(async move {
+                        let mut vm = vm
+                            .try_lock_owned()
+                            .map_err(|_| MpcTlsError::other("VM lock is held"))?;
+                        vm.preprocess(ctx).await.map_err(MpcTlsError::preprocess)?;
+
+                        Ok::<_, MpcTlsError>(())
+                    })
+                },
+                move |ctx| {
+                    Box::pin(async move {
+                        let mut ke = ke;
+
+                        // Cache the client key share before computing the
+                        // shares, which transitions the key exchange out of
+                        // the state that can produce it.
+                        let pk = ke.client_key()?;
+                        let key_share =
+                            PublicKey::new(named_group_from_curve(pk.curve()), pk.sec1());
+
+                        ke.compute_shares(ctx).await?;
+
+                        Ok::<_, MpcTlsError>((ke, key_share))
+                    })
+                },
+            )
+            .await
+            .map_err(MpcTlsError::preprocess)??;
+
+        {
+            let mut vm = core
+                .vm
+                .try_lock()
+                .map_err(|_| MpcTlsError::other("VM lock is held"))?;
+
+            ke.assign(&mut *vm)?;
+            vm.flush(&mut core.ctx)
+                .await
+                .map_err(MpcTlsError::preprocess)?;
+        }
+
+        *client_key = Some(key_share);
+        core.prf.set_server_random(server_random)?;
+        core.ke = Some(ke);
+
+        Ok(())
     }
 
     /// Computes the session keys from the handshake data collected by the
@@ -274,13 +392,15 @@ impl MpcTlsLeader {
                 Core {
                     mut ctx,
                     vm,
-                    mut ke,
+                    ke,
+                    pms_out,
                     mut prf,
                     mut record_layer,
                 },
             client_random,
             cf_vd_fut,
             sf_vd_fut,
+            ..
         } = self.state.take()
         else {
             return Err(MpcTlsError::state(
@@ -288,40 +408,21 @@ impl MpcTlsLeader {
             ));
         };
 
-        debug!("preparing encryption");
+        let mut ke = ke.ok_or_else(|| MpcTlsError::state("key exchange is not initialized"))?;
 
-        if hs.server_key.group != NamedGroup::secp256r1 {
-            return Err(MpcTlsError::hs("invalid server public keyshare"));
-        }
+        debug!("preparing encryption");
 
         let time = web_time::UNIX_EPOCH
             .elapsed()
             .expect("system time is available")
             .as_secs();
 
-        ctx.io_mut()
-            .send(Message::ServerHello(ServerHello {
-                random: hs.server_random.0,
-                key: hs.server_key.clone(),
-            }))
-            .await?;
-
-        prf.set_server_random(hs.server_random.0)?;
-
-        ke.set_server_key(
-            p256::PublicKey::from_sec1_bytes(&hs.server_key.key).map_err(MpcTlsError::hs)?,
-        )?;
-
-        ke.compute_shares(&mut ctx).await?;
-
         {
             let mut vm = vm
                 .try_lock()
                 .map_err(|_| MpcTlsError::other("VM lock is held"))?;
 
-            ke.assign(&mut (*vm))?;
             flush_prf(&mut prf, &mut *vm, &mut ctx).await?;
-
             ke.finalize().await?;
             record_layer.setup(&mut ctx).await?;
         }
@@ -332,7 +433,8 @@ impl MpcTlsLeader {
             core: Core {
                 ctx,
                 vm,
-                ke,
+                ke: Some(ke),
+                pms_out,
                 prf,
                 record_layer,
             },
@@ -779,7 +881,8 @@ pub(crate) struct HandshakeData {
 struct Core {
     ctx: Context,
     vm: Vm,
-    ke: Box<dyn KeyExchange + Send + Sync + 'static>,
+    ke: Option<Box<dyn KeyExchange<Key = KePublicKey> + Send + Sync + 'static>>,
+    pms_out: Option<Array<U8, 64>>,
     prf: Prf,
     record_layer: RecordLayer,
 }
@@ -799,6 +902,9 @@ enum State {
         client_random: Random,
         cf_vd_fut: DecodeFutureTyped<BitVec, [u8; 12]>,
         sf_vd_fut: DecodeFutureTyped<BitVec, [u8; 12]>,
+        /// The client key share, cached before the key exchange transitions
+        /// out of the state that can produce it.
+        client_key: Option<PublicKey>,
     },
     Active {
         core: Core,

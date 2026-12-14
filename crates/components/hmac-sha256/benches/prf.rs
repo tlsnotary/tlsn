@@ -51,14 +51,17 @@ async fn prf(config: PrfConfig) {
     let mut leader_vm = IdealVm::new();
     let mut follower_vm = IdealVm::new();
 
-    let leader_pms: Array<U8, 32> = leader_vm.alloc().unwrap();
+    let mut pms_padded = [0u8; 64];
+    pms_padded[..pms.len()].copy_from_slice(&pms);
+
+    let leader_pms: Array<U8, 64> = leader_vm.alloc().unwrap();
     leader_vm.mark_public(leader_pms).unwrap();
-    leader_vm.assign(leader_pms, pms).unwrap();
+    leader_vm.assign(leader_pms, pms_padded).unwrap();
     leader_vm.commit(leader_pms).unwrap();
 
-    let follower_pms: Array<U8, 32> = follower_vm.alloc().unwrap();
+    let follower_pms: Array<U8, 64> = follower_vm.alloc().unwrap();
     follower_vm.mark_public(follower_pms).unwrap();
-    follower_vm.assign(follower_pms, pms).unwrap();
+    follower_vm.assign(follower_pms, pms_padded).unwrap();
     follower_vm.commit(follower_pms).unwrap();
 
     let mut leader = Prf::new(config);

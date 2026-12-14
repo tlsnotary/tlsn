@@ -3,7 +3,7 @@ mod ghash;
 
 pub(crate) use aes_gcm::MpcAesGcm;
 use cipher::{CipherError, aes::AesError};
-pub(crate) use ghash::{ComputeTags, VerifyTags};
+pub(crate) use ghash::{ComputeTags, VerifyTags, rcot_count_for_len};
 
 use mpz_memory_core::{Array, binary::U8};
 use mpz_vm_core::VmError;

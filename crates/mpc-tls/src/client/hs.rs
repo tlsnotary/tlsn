@@ -10,7 +10,7 @@ use tls_core::{
     msgs::{
         enums::{
             AlertDescription, CipherSuite, Compression, ContentType, ECPointFormat, ExtensionType,
-            HandshakeType, NamedGroup, PSKKeyExchangeMode, ProtocolVersion, SignatureScheme,
+            HandshakeType, PSKKeyExchangeMode, ProtocolVersion, SignatureScheme,
         },
         handshake::{
             CertificateStatusRequest, ClientExtension, ClientHelloPayload, ConvertProtocolNameList,
@@ -25,6 +25,7 @@ use tls_core::{
 
 use super::tls12;
 use crate::client::{ClientConfig, ResolvesClientCert, ServerName, sign, tls13};
+use crate::config::named_group_from_curve;
 use async_trait::async_trait;
 use std::sync::Arc;
 
@@ -124,8 +125,7 @@ async fn emit_client_hello_for_retry(
     let mut exts = vec![
         ClientExtension::SupportedVersions(supported_versions),
         ClientExtension::ECPointFormats(ECPointFormatList::supported()),
-        // The MPC backend only supports P-256.
-        ClientExtension::NamedGroups(vec![NamedGroup::secp256r1]),
+        ClientExtension::NamedGroups(cx.backend.curves().map(named_group_from_curve).collect()),
         ClientExtension::SignatureAlgorithms(config.verifier.supported_verify_schemes()),
         // The extended master secret extension is not supported by the MPC
         // backend.

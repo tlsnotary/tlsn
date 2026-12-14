@@ -1,9 +1,12 @@
 use hmac_sha256::{Prf, PrfOutput};
-use key_exchange::KeyExchange;
+use key_exchange::{KeyExchange, PublicKey as KePublicKey};
 use mpz_common::Context;
 use mpz_core::bitvec::BitVec;
-use mpz_memory_core::{DecodeFutureTyped, MemoryExt, binary::Binary};
-use mpz_vm_core::Vm;
+use mpz_memory_core::{
+    Array, DecodeFutureTyped, MemoryExt,
+    binary::{Binary, U8},
+};
+use mpz_vm_core::{CallableExt, Vm};
 use tls_core::msgs::{
     alert::AlertMessagePayload,
     codec::{Codec, Reader},
@@ -45,7 +48,7 @@ pub(crate) fn opaque_into_parts(
 pub(crate) fn alloc_session(
     vm: &mut (dyn Vm<Binary> + Send + Sync),
     config: &Config,
-    ke: &mut (dyn KeyExchange + Send + Sync),
+    ke: &mut dyn KeyExchange<Key = KePublicKey>,
     prf: &mut Prf,
     record_layer: &mut RecordLayer,
 ) -> Result<
@@ -53,11 +56,16 @@ pub(crate) fn alloc_session(
         SessionKeys,
         DecodeFutureTyped<BitVec, [u8; 12]>,
         DecodeFutureTyped<BitVec, [u8; 12]>,
+        Array<U8, 64>,
     ),
     MpcTlsError,
 > {
-    let pms = ke.alloc(&mut *vm)?;
-    let PrfOutput { keys, cf_vd, sf_vd } = prf.alloc_pms(&mut *vm, pms)?;
+    // The key exchange MPC resources do not depend on the VM, so allocate them
+    // for every configured curve here rather than in the online phase.
+    ke.alloc_mpc()?;
+
+    let pms_out: Array<U8, 64> = vm.alloc_output().map_err(MpcTlsError::alloc)?;
+    let PrfOutput { keys, cf_vd, sf_vd } = prf.alloc_pms(&mut *vm, pms_out)?;
     record_layer.set_keys(
         keys.client_write_key,
         keys.client_iv,
@@ -85,7 +93,7 @@ pub(crate) fn alloc_session(
         server_write_mac_key,
     };
 
-    Ok((keys, cf_vd, sf_vd))
+    Ok((keys, cf_vd, sf_vd, pms_out))
 }
 
 /// Flushes the PRF, executing the VM until the PRF has no more work.

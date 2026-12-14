@@ -1,9 +1,12 @@
 use crate::Error;
 use mpc_tls::SessionKeys;
 use mpz_common::Context;
-use tlsn_core::config::tls_commit::{
-    TlsCommitConfig,
-    mpc::{MpcTlsConfig, NetworkSetting},
+use tlsn_core::config::{
+    Curve as CoreCurve,
+    tls_commit::{
+        TlsCommitConfig,
+        mpc::{MpcTlsConfig, NetworkSetting},
+    },
 };
 use tlsn_deap::Deap;
 
@@ -79,6 +82,11 @@ fn build_mpc_tls_config(config: &MpcTlsConfig) -> mpc_tls::Config {
     if let NetworkSetting::Latency = config.network() {
         builder.low_bandwidth();
     }
+
+    builder.curves(config.curves().iter().map(|curve| match curve {
+        CoreCurve::P256 => mpc_tls::Curve::P256,
+        CoreCurve::P384 => mpc_tls::Curve::P384,
+    }));
 
     builder.build().unwrap()
 }

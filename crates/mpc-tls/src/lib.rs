@@ -17,6 +17,7 @@ pub(crate) mod utils;
 pub use config::{Config, ConfigBuilder, ConfigBuilderError};
 pub use error::MpcTlsError;
 pub use follower::MpcTlsFollower;
+pub use key_exchange::Curve;
 pub use leader::MpcTlsLeader;
 
 use std::sync::Arc;

@@ -483,14 +483,18 @@ fn extract_server_key_exchange(
         .unwrap_given_kxa(&KeyExchangeAlgorithm::ECDHE)
         .ok_or_else(|| TlsTranscriptError::parse("failed to parse ECDHE ServerKeyExchange"))?;
 
-    if ecdhe.params.curve_params.named_group != NamedGroup::secp256r1 {
-        return Err(TlsTranscriptError::parse(
-            "unsupported key exchange group (only secp256r1 is supported)",
-        ));
-    }
+    let typ = match ecdhe.params.curve_params.named_group {
+        NamedGroup::secp256r1 => KeyType::SECP256R1,
+        NamedGroup::secp384r1 => KeyType::SECP384R1,
+        group => {
+            return Err(TlsTranscriptError::parse(format!(
+                "unsupported key exchange group: {group:?}"
+            )));
+        }
+    };
 
     let key = ServerEphemKey {
-        typ: KeyType::SECP256R1,
+        typ,
         key: ecdhe.params.public.0.clone(),
     };
 
@@ -687,6 +691,15 @@ fn parse_records(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use tls_core::msgs::{
+        base::Payload,
+        codec::Codec,
+        enums::HandshakeType,
+        handshake::{
+            DigitallySignedStruct, ECDHEServerKeyExchange, ServerECDHParams,
+            ServerKeyExchangePayload,
+        },
+    };
     use tls_server_fixture::SERVER_CERT_DER;
 
     // Pre-generated TLS 1.2 transcript fixtures. Captured once from a real
@@ -699,6 +712,57 @@ mod tests {
     const APP_SENT: &[u8] = include_bytes!("../fixtures/tls_app_sent.bin");
     const APP_RECV: &[u8] = include_bytes!("../fixtures/tls_app_recv.bin");
     const MSG_COUNT: usize = 4;
+
+    fn server_key_exchange_message(group: NamedGroup, pubkey: Vec<u8>) -> HandshakeMessagePayload {
+        let ecdhe = ECDHEServerKeyExchange {
+            params: ServerECDHParams::new(group, &pubkey),
+            dss: DigitallySignedStruct::new(SignatureScheme::RSA_PKCS1_SHA256, vec![1, 2, 3]),
+        };
+        let mut bytes = Vec::new();
+        ecdhe.encode(&mut bytes);
+
+        HandshakeMessagePayload {
+            typ: HandshakeType::ServerKeyExchange,
+            payload: HandshakePayload::ServerKeyExchange(ServerKeyExchangePayload::Unknown(
+                Payload::new(bytes),
+            )),
+        }
+    }
+
+    #[test]
+    fn test_extract_server_key_exchange_p384() {
+        let pubkey = vec![0x04; 97];
+        let certs = vec![CertificateDer(SERVER_CERT_DER.to_vec())];
+
+        let (key, sig) = extract_server_key_exchange(
+            &[server_key_exchange_message(
+                NamedGroup::secp384r1,
+                pubkey.clone(),
+            )],
+            &certs,
+        )
+        .unwrap();
+
+        assert_eq!(key.typ, KeyType::SECP384R1);
+        assert_eq!(key.key, pubkey);
+        assert_eq!(sig.alg, SignatureAlgorithm::RSA_PKCS1_2048_8192_SHA256);
+        assert_eq!(sig.sig, vec![1, 2, 3]);
+    }
+
+    #[test]
+    fn test_extract_server_key_exchange_rejects_unsupported_group() {
+        let certs = vec![CertificateDer(SERVER_CERT_DER.to_vec())];
+        let err = extract_server_key_exchange(
+            &[server_key_exchange_message(
+                NamedGroup::secp521r1,
+                vec![0x04; 133],
+            )],
+            &certs,
+        )
+        .unwrap_err();
+
+        assert!(err.to_string().contains("unsupported key exchange group"));
+    }
 
     #[test]
     fn test_parse_handshake() {

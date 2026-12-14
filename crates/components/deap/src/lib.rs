@@ -233,14 +233,17 @@ where
     }
 
     fn decode_raw(&mut self, slice: Slice) -> Result<DecodeFuture<BitVec>, VmError> {
-        let fut = self
-            .zk
-            .try_lock()
-            .unwrap()
-            .decode_raw(self.memory_map.try_get(slice)?)?;
-        self.outputs.push((slice, fut));
+        let zk_slice = self.memory_map.try_get(slice)?;
 
-        self.mpc.try_lock().unwrap().decode_raw(slice)
+        // Decode on the MPC VM first. It is the authoritative VM and is the
+        // one which rejects slices that cannot be decoded, such as
+        // explicitly allocated outputs. Rejecting before touching the ZK VM
+        // keeps a failed decode from registering a future on only one side.
+        let fut = self.mpc.try_lock().unwrap().decode_raw(slice)?;
+        let zk_fut = self.zk.try_lock().unwrap().decode_raw(zk_slice)?;
+        self.outputs.push((slice, zk_fut));
+
+        Ok(fut)
     }
 }
 
@@ -323,6 +326,41 @@ where
         self.memory_map.insert(output, zk_output);
 
         Ok(output)
+    }
+
+    fn alloc_output_raw(&mut self, size: usize) -> Result<Slice, VmError> {
+        // Both VMs must allocate the output as an output, not just as
+        // ordinary memory, so that calls can later produce it with
+        // `call_with_output_raw`.
+        let mpc_output = self.mpc.try_lock().unwrap().alloc_output_raw(size)?;
+        let zk_output = self.zk.try_lock().unwrap().alloc_output_raw(size)?;
+
+        self.memory_map.insert(mpc_output, zk_output);
+
+        Ok(mpc_output)
+    }
+
+    fn call_with_output_raw(&mut self, call: Call, output: Slice) -> Result<(), VmError> {
+        let (circ, inputs) = call.clone().into_parts();
+        let mut builder = Call::builder(circ);
+
+        for input in inputs {
+            builder = builder.arg(self.memory_map.try_get(input)?);
+        }
+
+        let zk_call = builder.build().expect("call should be valid");
+        let zk_output = self.memory_map.try_get(output)?;
+
+        self.mpc
+            .try_lock()
+            .unwrap()
+            .call_with_output_raw(call, output)?;
+        self.zk
+            .try_lock()
+            .unwrap()
+            .call_with_output_raw(zk_call, zk_output)?;
+
+        Ok(())
     }
 }
 
@@ -459,6 +497,108 @@ mod tests {
                             .unwrap(),
                     )
                     .unwrap();
+                let ct = follower.decode(ct).unwrap();
+
+                follower.flush(&mut ctx_b).await.unwrap();
+                follower.execute(&mut ctx_b).await.unwrap();
+                follower.flush(&mut ctx_b).await.unwrap();
+                follower.finalize(&mut ctx_b).await.unwrap();
+
+                ct.await.unwrap()
+            }
+        );
+
+        assert_eq!(ct_leader, ct_follower);
+    }
+
+    #[tokio::test]
+    async fn test_deap_call_with_output() {
+        let (mut ctx_a, mut ctx_b) = test_st_context(8);
+
+        let leader_mpc = IdealVm::new();
+        let leader_zk = IdealVm::new();
+        let follower_mpc = IdealVm::new();
+        let follower_zk = IdealVm::new();
+
+        let mut leader = Deap::new(Role::Leader, leader_mpc, leader_zk);
+        let mut follower = Deap::new(Role::Follower, follower_mpc, follower_zk);
+
+        let (ct_leader, ct_follower) = futures::join!(
+            async {
+                let key: Array<U8, 16> = leader.alloc().unwrap();
+                let msg: Array<U8, 16> = leader.alloc().unwrap();
+                // The boundary is allocated as an output and consumed as an
+                // input before its producer is submitted.
+                let boundary: Array<U8, 16> = leader.alloc_output().unwrap();
+
+                leader.mark_private(key).unwrap();
+                leader.mark_blind(msg).unwrap();
+                leader.assign(key, [42u8; 16]).unwrap();
+                leader.commit(key).unwrap();
+                leader.commit(msg).unwrap();
+
+                let ct: Array<U8, 16> = leader
+                    .call(
+                        Call::builder(AES128.clone())
+                            .arg(key)
+                            .arg(boundary)
+                            .build()
+                            .unwrap(),
+                    )
+                    .unwrap();
+
+                leader
+                    .call_into(
+                        Call::builder(AES128.clone())
+                            .arg(key)
+                            .arg(msg)
+                            .build()
+                            .unwrap(),
+                        boundary,
+                    )
+                    .unwrap();
+
+                let ct = leader.decode(ct).unwrap();
+
+                leader.flush(&mut ctx_a).await.unwrap();
+                leader.execute(&mut ctx_a).await.unwrap();
+                leader.flush(&mut ctx_a).await.unwrap();
+                leader.finalize(&mut ctx_a).await.unwrap();
+
+                ct.await.unwrap()
+            },
+            async {
+                let key: Array<U8, 16> = follower.alloc().unwrap();
+                let msg: Array<U8, 16> = follower.alloc().unwrap();
+                let boundary: Array<U8, 16> = follower.alloc_output().unwrap();
+
+                follower.mark_blind(key).unwrap();
+                follower.mark_private(msg).unwrap();
+                follower.assign(msg, [69u8; 16]).unwrap();
+                follower.commit(key).unwrap();
+                follower.commit(msg).unwrap();
+
+                let ct: Array<U8, 16> = follower
+                    .call(
+                        Call::builder(AES128.clone())
+                            .arg(key)
+                            .arg(boundary)
+                            .build()
+                            .unwrap(),
+                    )
+                    .unwrap();
+
+                follower
+                    .call_into(
+                        Call::builder(AES128.clone())
+                            .arg(key)
+                            .arg(msg)
+                            .build()
+                            .unwrap(),
+                        boundary,
+                    )
+                    .unwrap();
+
                 let ct = follower.decode(ct).unwrap();
 
                 follower.flush(&mut ctx_b).await.unwrap();

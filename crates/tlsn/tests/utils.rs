@@ -1,4 +1,4 @@
-use std::future::IntoFuture;
+use std::{env, future::IntoFuture};
 
 use futures::{AsyncReadExt, AsyncWriteExt};
 use tlsn::{
@@ -16,16 +16,67 @@ use tlsn::{
 };
 use tlsn_core::{ProverOutput, VerifierOutput};
 use tlsn_server_fixture_certs::{CA_CERT_DER, SERVER_DOMAIN};
+use tokio::net::{TcpListener, TcpStream};
 use tokio_util::compat::TokioAsyncReadCompatExt;
 
-pub async fn run_prover_mpc(
+/// A bidirectional byte stream that can be boxed as a single trait object.
+pub trait Io: tokio::io::AsyncRead + tokio::io::AsyncWrite + Send + Unpin {}
+impl<T: tokio::io::AsyncRead + tokio::io::AsyncWrite + Send + Unpin> Io for T {}
+
+/// A boxed byte stream, so a test can run over either an in-memory duplex or a
+/// real TCP connection through Toxiproxy.
+pub type BoxedIo = Box<dyn Io>;
+
+/// Returns a connected pair of byte streams.
+///
+/// When `listen_key` is set in the environment, the first stream connects to
+/// that address (a Toxiproxy listener) and the second stream is the connection
+/// accepted on `upstream_key`, the address Toxiproxy forwards to. Otherwise the
+/// pair is an in-memory duplex with `duplex_cap` bytes of buffer.
+pub async fn link_pair(
+    listen_key: &str,
+    upstream_key: &str,
+    duplex_cap: usize,
+) -> (BoxedIo, BoxedIo) {
+    let Ok(listen_addr) = env::var(listen_key) else {
+        let (a, b) = tokio::io::duplex(duplex_cap);
+        return (Box::new(a), Box::new(b));
+    };
+
+    let upstream_addr = env::var(upstream_key)
+        .unwrap_or_else(|_| panic!("{upstream_key} must be set when {listen_key} is set"));
+
+    let listener = TcpListener::bind(&upstream_addr)
+        .await
+        .unwrap_or_else(|err| panic!("failed to bind {upstream_addr}: {err}"));
+    let accept = tokio::spawn(async move {
+        let (stream, _) = listener
+            .accept()
+            .await
+            .expect("failed to accept toxiproxy connection");
+        stream
+    });
+
+    let client = TcpStream::connect(&listen_addr)
+        .await
+        .unwrap_or_else(|err| panic!("failed to connect to toxiproxy at {listen_addr}: {err}"));
+
+    (
+        Box::new(client),
+        Box::new(accept.await.expect("accept task panicked")),
+    )
+}
+
+pub async fn run_prover_mpc<S>(
     config: MpcTlsConfig,
     prover: Prover,
-    server_socket: Option<tokio::io::DuplexStream>,
-) -> Prover<tlsn::prover::state::Committed> {
+    server_socket: S,
+) -> Prover<tlsn::prover::state::Committed>
+where
+    S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Send + Unpin + 'static,
+{
     let prover = prover.commit(config).await.unwrap();
 
-    let socket = server_socket.expect("connection to server should be provided");
     let (mut tls_connection, prover) = prover
         .connect(
             TlsClientConfig::builder()
@@ -35,7 +86,7 @@ pub async fn run_prover_mpc(
                 })
                 .build()
                 .unwrap(),
-            socket.compat(),
+            server_socket.compat(),
         )
         .unwrap();
     let prover_task = tokio::spawn(prover.into_future());

@@ -15,7 +15,7 @@ use futures::{AsyncRead, AsyncWrite, channel::oneshot};
 use futures_rustls::{
     TlsAcceptor,
     pki_types::{CertificateDer, PrivateKeyDer},
-    rustls::{RootCertStore, ServerConfig, server::WebPkiClientVerifier},
+    rustls::{NamedGroup, RootCertStore, ServerConfig, server::WebPkiClientVerifier},
 };
 use hyper::{
     Request, StatusCode,
@@ -56,6 +56,15 @@ fn app(state: AppState) -> Router {
 pub async fn bind<T: AsyncRead + AsyncWrite + Send + Unpin + 'static>(
     socket: T,
 ) -> anyhow::Result<()> {
+    bind_with_kx_group(socket, None).await
+}
+
+/// Bind the server to the given socket, optionally restricting the key
+/// exchange group offered by the server.
+pub async fn bind_with_kx_group<T: AsyncRead + AsyncWrite + Send + Unpin + 'static>(
+    socket: T,
+    kx_group: Option<NamedGroup>,
+) -> anyhow::Result<()> {
     let key = PrivateKeyDer::Pkcs8(SERVER_KEY_DER.into());
     let cert = CertificateDer::from(SERVER_CERT_DER);
 
@@ -67,7 +76,18 @@ pub async fn bind<T: AsyncRead + AsyncWrite + Send + Unpin + 'static>(
         .build()
         .unwrap();
 
-    let config = ServerConfig::builder()
+    let builder = match kx_group {
+        Some(kx_group) => {
+            let mut provider = futures_rustls::rustls::crypto::ring::default_provider();
+            provider.kx_groups.retain(|group| group.name() == kx_group);
+            ServerConfig::builder_with_provider(provider.into())
+                .with_safe_default_protocol_versions()
+                .unwrap()
+        }
+        None => ServerConfig::builder(),
+    };
+
+    let config = builder
         .with_client_cert_verifier(client_cert_verifier)
         .with_single_cert(vec![cert], key)
         .unwrap();
