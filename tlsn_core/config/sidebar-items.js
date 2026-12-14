@@ -1,1 +1,1 @@
-window.SIDEBAR_ITEMS = {"mod":["prove","prover","tls","tls_commit","verifier"]};
+window.SIDEBAR_ITEMS = {"mod":["curve","prove","prover","tls","tls_commit","verifier"]};

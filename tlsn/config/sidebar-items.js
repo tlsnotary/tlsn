@@ -1,1 +1,1 @@
-window.SIDEBAR_ITEMS = {"mod":["prove","prover","tls","tls_commit","verifier"]};
+window.SIDEBAR_ITEMS = {"enum":["Curve"],"mod":["curve","prove","prover","tls","tls_commit","verifier"],"struct":["Curves"]};
