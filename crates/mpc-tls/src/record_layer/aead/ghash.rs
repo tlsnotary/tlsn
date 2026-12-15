@@ -244,12 +244,10 @@ where
 
         // Convert input to blocks.
         let blocks = input
-            .chunks_exact(16)
-            .map(|chunk| {
-                let mut block = [0u8; 16];
-                block.copy_from_slice(chunk);
-                Block::from(block)
-            })
+            .as_chunks::<16>()
+            .0
+            .iter()
+            .map(|block| Block::from(*block))
             .collect::<Vec<Block>>();
 
         let offset = shares.len() - blocks.len();
