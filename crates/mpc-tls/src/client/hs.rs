@@ -1,4 +1,3 @@
-use tracing::{debug, trace};
 use crate::client::{
     check::inappropriate_handshake_message,
     conn::{CommonState, ConnectionRandoms, State},
@@ -15,13 +14,14 @@ use tls_core::{
         handshake::{
             CertificateStatusRequest, ClientExtension, ClientHelloPayload, ConvertProtocolNameList,
             DistinguishedNames, ECPointFormatList, HandshakeMessagePayload, HandshakePayload,
-            HasServerExtensions, HelloRetryRequest, ProtocolNameList, Random, SCTList, SessionID,
-            ServerExtension, SupportedPointFormats,
+            HasServerExtensions, HelloRetryRequest, ProtocolNameList, Random, SCTList,
+            ServerExtension, SessionID, SupportedPointFormats,
         },
         message::{Message, MessagePayload},
     },
     suites::SupportedCipherSuite,
 };
+use tracing::{debug, trace};
 
 use super::tls12;
 use crate::client::{ClientConfig, ResolvesClientCert, ServerName, sign, tls13};
@@ -258,11 +258,7 @@ pub(super) fn sct_list_is_invalid(scts: &SCTList) -> bool {
 
 #[async_trait]
 impl State for ExpectServerHello {
-    async fn handle(
-        mut self: Box<Self>,
-        cx: &mut CommonState,
-        m: Message,
-    ) -> NextStateOrError {
+    async fn handle(mut self: Box<Self>, cx: &mut CommonState, m: Message) -> NextStateOrError {
         let server_hello =
             require_handshake_msg!(m, HandshakeType::ServerHello, HandshakePayload::ServerHello)?;
         trace!("We got ServerHello {:#?}", server_hello);
@@ -290,8 +286,7 @@ impl State for ExpectServerHello {
                 TLSv1_2
             }
             _ => {
-                cx
-                    .send_fatal_alert(AlertDescription::ProtocolVersion)
+                cx.send_fatal_alert(AlertDescription::ProtocolVersion)
                     .await?;
                 let msg = match server_version {
                     TLSv1_2 | TLSv1_3 => "server's TLS version is disabled in client",
@@ -308,9 +303,7 @@ impl State for ExpectServerHello {
         }
 
         if server_hello.has_duplicate_extension() {
-            cx
-                .send_fatal_alert(AlertDescription::DecodeError)
-                .await?;
+            cx.send_fatal_alert(AlertDescription::DecodeError).await?;
             return Err(Error::PeerMisbehavedError(
                 "server sent duplicate extensions".to_string(),
             ));
@@ -321,8 +314,7 @@ impl State for ExpectServerHello {
             .hello
             .server_sent_unsolicited_extensions(&server_hello.extensions, &allowed_unsolicited)
         {
-            cx
-                .send_fatal_alert(AlertDescription::UnsupportedExtension)
+            cx.send_fatal_alert(AlertDescription::UnsupportedExtension)
                 .await?;
             return Err(Error::PeerMisbehavedError(
                 "server sent unsolicited extension".to_string(),
@@ -333,8 +325,7 @@ impl State for ExpectServerHello {
 
         // Extract ALPN protocol
         if !cx.is_tls13() {
-            process_alpn_protocol(cx, &self.config, server_hello.get_alpn_protocol())
-                .await?;
+            process_alpn_protocol(cx, &self.config, server_hello.get_alpn_protocol()).await?;
         }
 
         // If ECPointFormats extension is supplied by the server, it must contain
@@ -352,8 +343,7 @@ impl State for ExpectServerHello {
         let suite = match self.config.find_cipher_suite(server_hello.cipher_suite) {
             Some(suite) => suite,
             None => {
-                cx
-                    .send_fatal_alert(AlertDescription::HandshakeFailure)
+                cx.send_fatal_alert(AlertDescription::HandshakeFailure)
                     .await?;
                 return Err(Error::PeerMisbehavedError(
                     "server chose non-offered ciphersuite".to_string(),
@@ -460,8 +450,7 @@ impl ExpectServerHelloOrHelloRetryRequest {
 
         // Or has something unrecognised
         if hrr.has_unknown_extension() {
-            cx
-                .send_fatal_alert(AlertDescription::UnsupportedExtension)
+            cx.send_fatal_alert(AlertDescription::UnsupportedExtension)
                 .await?;
             return Err(Error::PeerIncompatibleError(
                 "server sent hrr with unhandled extension".to_string(),

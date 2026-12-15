@@ -425,9 +425,9 @@ impl RecordLayer {
             .try_lock()
             .map_err(|_| MpcTlsError::record_layer("decrypt lock is held"))?;
 
-        let encrypt_ops: Vec<_> = self.encrypt_buffer.drain(..).collect();
+        let encrypt_ops: Vec<_> = std::mem::take(&mut self.encrypt_buffer);
         let decrypt_ops: Vec<_> = if is_decrypting {
-            self.decrypt_buffer.drain(..).collect()
+            std::mem::take(&mut self.decrypt_buffer)
         } else {
             // Process non-application data even if we're not decrypting.
             let decrypt_pos = self

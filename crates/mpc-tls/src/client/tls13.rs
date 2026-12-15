@@ -1,4 +1,3 @@
-use tracing::{debug, trace, warn};
 use crate::client::{
     ClientConfig, ServerName,
     check::inappropriate_handshake_message,
@@ -27,6 +26,7 @@ use tls_core::{
         message::{Message, MessagePayload},
     },
 };
+use tracing::{debug, trace, warn};
 
 use crate::client::sign::{CertifiedKey, Signer};
 use async_trait::async_trait;
@@ -73,8 +73,7 @@ pub(super) async fn handle_server_hello(
     let their_key_share = match server_hello.get_key_share() {
         Some(ks) => ks,
         None => {
-            cx
-                .send_fatal_alert(AlertDescription::MissingExtension)
+            cx.send_fatal_alert(AlertDescription::MissingExtension)
                 .await?;
             return Err(Error::PeerMisbehavedError("missing key share".to_string()));
         }
@@ -181,11 +180,7 @@ struct ExpectEncryptedExtensions {
 
 #[async_trait]
 impl State for ExpectEncryptedExtensions {
-    async fn handle(
-        mut self: Box<Self>,
-        cx: &mut CommonState,
-        m: Message,
-    ) -> hs::NextStateOrError {
+    async fn handle(mut self: Box<Self>, cx: &mut CommonState, m: Message) -> hs::NextStateOrError {
         let exts = require_handshake_msg!(
             m,
             HandshakeType::EncryptedExtensions,
@@ -220,11 +215,7 @@ struct ExpectCertificateOrCertReq {
 
 #[async_trait]
 impl State for ExpectCertificateOrCertReq {
-    async fn handle(
-        self: Box<Self>,
-        cx: &mut CommonState,
-        m: Message,
-    ) -> hs::NextStateOrError {
+    async fn handle(self: Box<Self>, cx: &mut CommonState, m: Message) -> hs::NextStateOrError {
         match m.payload {
             MessagePayload::Handshake(HandshakeMessagePayload {
                 payload: HandshakePayload::CertificateTLS13(..),
@@ -277,11 +268,7 @@ struct ExpectCertificateRequest {
 
 #[async_trait]
 impl State for ExpectCertificateRequest {
-    async fn handle(
-        mut self: Box<Self>,
-        cx: &mut CommonState,
-        m: Message,
-    ) -> hs::NextStateOrError {
+    async fn handle(mut self: Box<Self>, cx: &mut CommonState, m: Message) -> hs::NextStateOrError {
         let certreq = &require_handshake_msg!(
             m,
             HandshakeType::CertificateRequest,
@@ -296,9 +283,7 @@ impl State for ExpectCertificateRequest {
         // Must be empty during handshake.
         if !certreq.context.0.is_empty() {
             warn!("Server sent non-empty certreq context");
-            cx
-                .send_fatal_alert(AlertDescription::DecodeError)
-                .await?;
+            cx.send_fatal_alert(AlertDescription::DecodeError).await?;
             return Err(Error::CorruptMessagePayload(ContentType::Handshake));
         }
 
@@ -313,8 +298,7 @@ impl State for ExpectCertificateRequest {
             .collect::<Vec<SignatureScheme>>();
 
         if compat_sigschemes.is_empty() {
-            cx
-                .send_fatal_alert(AlertDescription::HandshakeFailure)
+            cx.send_fatal_alert(AlertDescription::HandshakeFailure)
                 .await?;
             return Err(Error::PeerIncompatibleError(
                 "server sent bad certreq schemes".to_string(),
@@ -348,11 +332,7 @@ struct ExpectCertificate {
 
 #[async_trait]
 impl State for ExpectCertificate {
-    async fn handle(
-        mut self: Box<Self>,
-        cx: &mut CommonState,
-        m: Message,
-    ) -> hs::NextStateOrError {
+    async fn handle(mut self: Box<Self>, cx: &mut CommonState, m: Message) -> hs::NextStateOrError {
         let cert_chain = require_handshake_msg!(
             m,
             HandshakeType::Certificate,
@@ -363,9 +343,7 @@ impl State for ExpectCertificate {
         // This is only non-empty for client auth.
         if !cert_chain.context.0.is_empty() {
             warn!("certificate with non-empty context during handshake");
-            cx
-                .send_fatal_alert(AlertDescription::DecodeError)
-                .await?;
+            cx.send_fatal_alert(AlertDescription::DecodeError).await?;
             return Err(Error::CorruptMessagePayload(ContentType::Handshake));
         }
 
@@ -373,8 +351,7 @@ impl State for ExpectCertificate {
             || cert_chain.any_entry_has_unknown_extension()
         {
             warn!("certificate chain contains unsolicited/unknown extension");
-            cx
-                .send_fatal_alert(AlertDescription::UnsupportedExtension)
+            cx.send_fatal_alert(AlertDescription::UnsupportedExtension)
                 .await?;
             return Err(Error::PeerMisbehavedError(
                 "bad cert chain extensions".to_string(),
@@ -420,11 +397,7 @@ struct ExpectCertificateVerify {
 
 #[async_trait]
 impl State for ExpectCertificateVerify {
-    async fn handle(
-        mut self: Box<Self>,
-        cx: &mut CommonState,
-        m: Message,
-    ) -> hs::NextStateOrError {
+    async fn handle(mut self: Box<Self>, cx: &mut CommonState, m: Message) -> hs::NextStateOrError {
         let cert_verify = require_handshake_msg!(
             m,
             HandshakeType::CertificateVerify,
@@ -563,11 +536,7 @@ struct ExpectFinished {
 
 #[async_trait]
 impl State for ExpectFinished {
-    async fn handle(
-        self: Box<Self>,
-        cx: &mut CommonState,
-        m: Message,
-    ) -> hs::NextStateOrError {
+    async fn handle(self: Box<Self>, cx: &mut CommonState, m: Message) -> hs::NextStateOrError {
         let mut st = *self;
         let finished =
             require_handshake_msg!(m, HandshakeType::Finished, HandshakePayload::Finished)?;
@@ -585,9 +554,7 @@ impl State for ExpectFinished {
         ) {
             Ok(()) => verify::FinishedMessageVerified::assertion(),
             Err(_) => {
-                cx
-                    .send_fatal_alert(AlertDescription::DecryptError)
-                    .await?;
+                cx.send_fatal_alert(AlertDescription::DecryptError).await?;
                 return Err(Error::DecryptError);
             }
         };
@@ -601,21 +568,15 @@ impl State for ExpectFinished {
                 ClientAuthDetails::Empty {
                     auth_context_tls13: auth_context,
                 } => {
-                    emit_certificate_tls13(&mut st.transcript, None, auth_context, cx)
-                        .await?;
+                    emit_certificate_tls13(&mut st.transcript, None, auth_context, cx).await?;
                 }
                 ClientAuthDetails::Verify {
                     certkey,
                     signer,
                     auth_context_tls13: auth_context,
                 } => {
-                    emit_certificate_tls13(
-                        &mut st.transcript,
-                        Some(&certkey),
-                        auth_context,
-                        cx,
-                    )
-                    .await?;
+                    emit_certificate_tls13(&mut st.transcript, Some(&certkey), auth_context, cx)
+                        .await?;
                     emit_certverify_tls13(&mut st.transcript, signer.as_ref(), cx).await?;
                 }
             }
@@ -664,8 +625,7 @@ impl ExpectTraffic {
         nst: &NewSessionTicketPayloadTLS13,
     ) -> Result<(), Error> {
         if nst.has_duplicate_extension() {
-            cx
-                .send_fatal_alert(AlertDescription::IllegalParameter)
+            cx.send_fatal_alert(AlertDescription::IllegalParameter)
                 .await?;
             return Err(Error::PeerMisbehavedError(
                 "peer sent duplicate NewSessionTicket extensions".into(),
@@ -696,11 +656,7 @@ impl ExpectTraffic {
 
 #[async_trait]
 impl State for ExpectTraffic {
-    async fn handle(
-        mut self: Box<Self>,
-        cx: &mut CommonState,
-        m: Message,
-    ) -> hs::NextStateOrError {
+    async fn handle(mut self: Box<Self>, cx: &mut CommonState, m: Message) -> hs::NextStateOrError {
         match m.payload {
             MessagePayload::ApplicationData(payload) => cx.take_received_plaintext(payload),
             MessagePayload::Handshake(HandshakeMessagePayload {

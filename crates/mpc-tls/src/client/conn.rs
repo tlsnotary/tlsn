@@ -1,4 +1,3 @@
-use tracing::{debug, error, trace, warn};
 use crate::{
     MpcTlsLeader,
     client::{error::Error, vecbuf::ChunkVecBuffer},
@@ -23,6 +22,7 @@ use tls_core::{
     },
     suites::SupportedCipherSuite,
 };
+use tracing::{debug, error, trace, warn};
 
 /// Values of this structure are returned from
 /// [`ClientConnection::process_new_packets`] and tell the caller the current I/O

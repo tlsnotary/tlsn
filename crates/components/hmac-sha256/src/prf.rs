@@ -507,8 +507,8 @@ fn gen_merge_circ(size: usize) -> Arc<Circuit> {
     let mut builder = CircuitBuilder::new();
     let inputs = (0..size).map(|_| builder.add_input()).collect::<Vec<_>>();
 
-    for input in inputs.chunks_exact(8) {
-        for byte in input.chunks_exact(8) {
+    for input in inputs.as_chunks::<8>().0 {
+        for byte in input.as_chunks::<8>().0 {
             for &feed in byte.iter() {
                 let output = builder.add_id_gate(feed);
                 builder.add_output(output);

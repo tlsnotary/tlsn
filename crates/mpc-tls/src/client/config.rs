@@ -1,7 +1,7 @@
 use async_trait::async_trait;
 
-use crate::client::hs;
 use crate::MpcTlsLeader;
+use crate::client::hs;
 use crate::client::{
     anchors::RootCertStore,
     conn::{ClientConnection, CommonState, State},
@@ -218,10 +218,7 @@ impl ResolvesClientCert for FailResolveClientCert {
 struct AlwaysResolvesClientCert(Arc<sign::CertifiedKey>);
 
 impl AlwaysResolvesClientCert {
-    fn new(
-        chain: Vec<key::Certificate>,
-        priv_key: &key::PrivateKey,
-    ) -> Result<Self, Error> {
+    fn new(chain: Vec<key::Certificate>, priv_key: &key::PrivateKey) -> Result<Self, Error> {
         let key = sign::any_supported_type(priv_key)
             .map_err(|_| Error::General("invalid private key".into()))?;
         Ok(Self(Arc::new(sign::CertifiedKey::new(chain, key))))

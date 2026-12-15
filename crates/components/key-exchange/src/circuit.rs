@@ -42,7 +42,7 @@ pub(crate) fn build_pms_circuit(byte_size: usize) -> Arc<Circuit> {
     /// assumes input is provided as big endian
     fn to_little_endian(input: &[Node<Feed>]) -> Vec<Node<Feed>> {
         let mut le_lsb0_output = vec![];
-        for node in input.chunks_exact(8).rev() {
+        for node in input.as_chunks::<8>().0.iter().rev() {
             for &bit in node.iter() {
                 le_lsb0_output.push(bit);
             }
@@ -58,7 +58,7 @@ pub(crate) fn build_pms_circuit(byte_size: usize) -> Arc<Circuit> {
     );
 
     // return output as big endian
-    for node in pms_0.chunks_exact(8).rev() {
+    for node in pms_0.as_chunks::<8>().0.iter().rev() {
         for &bit in node.iter() {
             builder.add_output(bit);
         }
@@ -72,7 +72,7 @@ pub(crate) fn build_pms_circuit(byte_size: usize) -> Arc<Circuit> {
     );
 
     // return output as big endian
-    for node in pms_1.chunks_exact(8).rev() {
+    for node in pms_1.as_chunks::<8>().0.iter().rev() {
         for &bit in node.iter() {
             builder.add_output(bit);
         }
