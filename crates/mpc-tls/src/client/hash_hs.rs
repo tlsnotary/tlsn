@@ -133,7 +133,6 @@ impl HandshakeHash {
     pub(crate) fn take_handshake_buf(&mut self) -> Option<Vec<u8>> {
         self.client_auth.take()
     }
-
 }
 
 #[cfg(test)]

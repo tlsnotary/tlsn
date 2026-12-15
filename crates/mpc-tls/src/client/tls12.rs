@@ -1,4 +1,3 @@
-use tracing::{debug, trace};
 use crate::client::{
     ClientConfig, ServerName,
     check::{inappropriate_handshake_message, inappropriate_message},
@@ -9,11 +8,11 @@ use crate::client::{
     sign::Signer,
     verify,
 };
+use crate::leader::HandshakeData;
 use async_trait::async_trait;
 #[allow(deprecated)]
 use ring::constant_time;
 use std::sync::Arc;
-use crate::leader::HandshakeData;
 use tls_core::{
     ke::ServerKxDetails,
     key::PublicKey,
@@ -28,8 +27,9 @@ use tls_core::{
         },
         message::{Message, MessagePayload},
     },
-    suites::{tls12, SupportedCipherSuite, Tls12CipherSuite},
+    suites::{SupportedCipherSuite, Tls12CipherSuite, tls12},
 };
+use tracing::{debug, trace};
 
 pub(super) use server_hello::CompleteServerHelloHandling;
 
@@ -165,11 +165,7 @@ struct ExpectCertificateStatusOrServerKx {
 
 #[async_trait]
 impl State for ExpectCertificateStatusOrServerKx {
-    async fn handle(
-        self: Box<Self>,
-        cx: &mut CommonState,
-        m: Message,
-    ) -> hs::NextStateOrError {
+    async fn handle(self: Box<Self>, cx: &mut CommonState, m: Message) -> hs::NextStateOrError {
         match m.payload {
             MessagePayload::Handshake(HandshakeMessagePayload {
                 payload: HandshakePayload::ServerKeyExchange(..),
@@ -278,11 +274,7 @@ struct ExpectServerKx {
 
 #[async_trait]
 impl State for ExpectServerKx {
-    async fn handle(
-        mut self: Box<Self>,
-        cx: &mut CommonState,
-        m: Message,
-    ) -> hs::NextStateOrError {
+    async fn handle(mut self: Box<Self>, cx: &mut CommonState, m: Message) -> hs::NextStateOrError {
         let opaque_kx = require_handshake_msg!(
             m,
             HandshakeType::ServerKeyExchange,
@@ -294,9 +286,7 @@ impl State for ExpectServerKx {
             Some(ecdhe) => ecdhe,
             None => {
                 // We only support ECDHE
-                cx
-                    .send_fatal_alert(AlertDescription::DecodeError)
-                    .await?;
+                cx.send_fatal_alert(AlertDescription::DecodeError).await?;
                 return Err(Error::CorruptMessagePayload(ContentType::Handshake));
             }
         };
@@ -430,11 +420,7 @@ struct ExpectServerDoneOrCertReq {
 
 #[async_trait]
 impl State for ExpectServerDoneOrCertReq {
-    async fn handle(
-        mut self: Box<Self>,
-        cx: &mut CommonState,
-        m: Message,
-    ) -> hs::NextStateOrError {
+    async fn handle(mut self: Box<Self>, cx: &mut CommonState, m: Message) -> hs::NextStateOrError {
         if matches!(
             m.payload,
             MessagePayload::Handshake(HandshakeMessagePayload {
@@ -537,11 +523,7 @@ struct ExpectServerDone {
 
 #[async_trait]
 impl State for ExpectServerDone {
-    async fn handle(
-        self: Box<Self>,
-        cx: &mut CommonState,
-        m: Message,
-    ) -> hs::NextStateOrError {
+    async fn handle(self: Box<Self>, cx: &mut CommonState, m: Message) -> hs::NextStateOrError {
         match m.payload {
             MessagePayload::Handshake(HandshakeMessagePayload {
                 payload: HandshakePayload::ServerHelloDone,
@@ -631,9 +613,7 @@ impl State for ExpectServerDone {
                 sig,
             ) {
                 Ok(sig_verified) => sig_verified,
-                Err(e) => {
-                    return Err(hs::send_cert_error_alert(cx, Error::CoreError(e)).await?)
-                }
+                Err(e) => return Err(hs::send_cert_error_alert(cx, Error::CoreError(e)).await?),
             }
         };
         // 4.
@@ -650,9 +630,7 @@ impl State for ExpectServerDone {
             match tls12::decode_ecdh_params::<ServerECDHParams>(st.server_kx.kx_params()) {
                 Some(ecdh_params) => ecdh_params,
                 None => {
-                    cx
-                        .send_fatal_alert(AlertDescription::DecodeError)
-                        .await?;
+                    cx.send_fatal_alert(AlertDescription::DecodeError).await?;
                     return Err(Error::CorruptMessagePayload(ContentType::Handshake));
                 }
             };
@@ -718,11 +696,7 @@ struct ExpectCcs {
 
 #[async_trait]
 impl State for ExpectCcs {
-    async fn handle(
-        self: Box<Self>,
-        cx: &mut CommonState,
-        m: Message,
-    ) -> hs::NextStateOrError {
+    async fn handle(self: Box<Self>, cx: &mut CommonState, m: Message) -> hs::NextStateOrError {
         match m.payload {
             MessagePayload::ChangeCipherSpec(..) => {}
             payload => {
@@ -755,11 +729,7 @@ struct ExpectFinished {
 
 #[async_trait]
 impl State for ExpectFinished {
-    async fn handle(
-        self: Box<Self>,
-        cx: &mut CommonState,
-        m: Message,
-    ) -> hs::NextStateOrError {
+    async fn handle(self: Box<Self>, cx: &mut CommonState, m: Message) -> hs::NextStateOrError {
         let mut st = *self;
         let finished =
             require_handshake_msg!(m, HandshakeType::Finished, HandshakePayload::Finished)?;
@@ -780,9 +750,7 @@ impl State for ExpectFinished {
             match constant_time::verify_slices_are_equal(&expect_verify_data, &finished.0) {
                 Ok(()) => verify::FinishedMessageVerified::assertion(),
                 Err(_) => {
-                    cx
-                        .send_fatal_alert(AlertDescription::DecryptError)
-                        .await?;
+                    cx.send_fatal_alert(AlertDescription::DecryptError).await?;
                     return Err(Error::DecryptError);
                 }
             };
@@ -808,11 +776,7 @@ struct ExpectTraffic {
 
 #[async_trait]
 impl State for ExpectTraffic {
-    async fn handle(
-        self: Box<Self>,
-        cx: &mut CommonState,
-        m: Message,
-    ) -> hs::NextStateOrError {
+    async fn handle(self: Box<Self>, cx: &mut CommonState, m: Message) -> hs::NextStateOrError {
         match m.payload {
             MessagePayload::ApplicationData(payload) => cx.take_received_plaintext(payload),
             payload => {

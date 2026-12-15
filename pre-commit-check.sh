@@ -7,7 +7,7 @@
 set -e
 
 # Check formatting
-cargo +nightly fmt --check --all
+cargo fmt --check --all
 
 # Check clippy
 cargo clippy --all-features --all-targets --locked -- -D warnings
