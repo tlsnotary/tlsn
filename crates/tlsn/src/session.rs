@@ -19,6 +19,11 @@ use crate::{
     verifier::{Verifier, state as verifier_state},
 };
 
+/// Default maximum memory budget for the mux receive buffers per session.
+///
+/// This is shared by the connection-wide and per-stream receive windows.
+pub const DEFAULT_MAX_MUX_MEMORY: usize = 20 * 1024 * 1024;
+
 /// Configuration for a [`Session`].
 #[derive(Debug, Clone)]
 pub struct SessionConfig {
@@ -40,19 +45,25 @@ impl SessionConfig {
 impl Default for SessionConfig {
     fn default() -> Self {
         Self {
-            mux: session_mux_config(None).expect("default mux config is valid"),
+            mux: session_mux_config(None, None).expect("default mux config is valid"),
         }
     }
 }
 
 /// Builds a [`tlsn_mux::Config`] with the session's fixed settings applied.
 ///
-/// All mux-specific invariants (e.g. the receive window / stream limit
-/// coupling) are validated by [`tlsn_mux::ConfigBuilder`].
+/// Mux-specific validation is performed by [`tlsn_mux::ConfigBuilder`].
 fn session_mux_config(
     max_num_streams: Option<usize>,
+    max_mux_memory: Option<usize>,
 ) -> Result<tlsn_mux::Config, tlsn_mux::ConfigError> {
+    let max_mux_memory = max_mux_memory.unwrap_or(DEFAULT_MAX_MUX_MEMORY);
+    // Intentionally use the same budget for both windows: a bursty stream
+    // (e.g. during MPC preprocessing) may use the full connection budget to
+    // dispatch as much data as possible on high-bandwidth links.
     let mut builder = tlsn_mux::Config::builder()
+        .max_connection_receive_window(Some(max_mux_memory))
+        .stream_receive_window(Some(max_mux_memory))
         .keep_alive(true)
         .close_sync(true);
 
@@ -67,26 +78,39 @@ fn session_mux_config(
 #[derive(Debug, Default)]
 pub struct SessionConfigBuilder {
     max_num_streams: Option<usize>,
+    max_mux_memory: Option<usize>,
 }
 
 impl SessionConfigBuilder {
     /// Sets the maximum number of concurrent streams per session.
     ///
-    /// Defaults to the mux default (512) when unset. The limit is bounded by
-    /// the session's receive window (1 GiB by default); higher values are
-    /// rejected by [`build`](Self::build).
+    /// Defaults to the mux default (512) when unset. This limits active stream
+    /// slots and is independent of the receive windows.
     pub fn max_num_streams(mut self, max_num_streams: usize) -> Self {
         self.max_num_streams = Some(max_num_streams);
         self
     }
 
+    /// Sets the maximum memory budget for the mux receive buffers, in bytes.
+    ///
+    /// Defaults to 20 MiB when unset. The connection-wide and per-stream
+    /// receive windows are both set to this limit. Both peers must configure
+    /// the same value, as it is not negotiated.
+    ///
+    /// Must be greater than zero, at most [`u32::MAX`], and at least the
+    /// maximum mux frame size (16 KiB); otherwise [`build`](Self::build)
+    /// fails.
+    pub fn max_mux_memory(mut self, max_mux_memory: usize) -> Self {
+        self.max_mux_memory = Some(max_mux_memory);
+        self
+    }
+
     /// Builds the configuration.
     ///
-    /// Returns an error if the requested stream limit exceeds what the
-    /// session's receive window supports.
+    /// Returns an error if the mux configuration is invalid.
     pub fn build(self) -> Result<SessionConfig, SessionConfigError> {
         Ok(SessionConfig {
-            mux: session_mux_config(self.max_num_streams)?,
+            mux: session_mux_config(self.max_num_streams, self.max_mux_memory)?,
         })
     }
 }
@@ -566,14 +590,39 @@ mod tests {
     }
 
     #[test]
-    fn oversized_max_num_streams_is_rejected() {
+    fn oversized_max_num_streams_is_accepted() {
+        assert!(
+            SessionConfig::builder()
+                .max_num_streams(usize::MAX)
+                .build()
+                .is_ok()
+        );
+    }
+
+    #[test]
+    fn max_mux_memory_is_validated() {
         let err = SessionConfig::builder()
-            .max_num_streams(usize::MAX)
+            .max_mux_memory(0)
+            .build()
+            .unwrap_err();
+        assert!(matches!(err.0, tlsn_mux::ConfigError::ReceiveWindowZero));
+
+        let err = SessionConfig::builder()
+            .max_mux_memory(1024)
             .build()
             .unwrap_err();
         assert!(matches!(
             err.0,
-            tlsn_mux::ConfigError::ReceiveWindowTooSmall { .. }
+            tlsn_mux::ConfigError::MaxFrameSizeExceedsConnectionWindow { .. }
+        ));
+
+        let err = SessionConfig::builder()
+            .max_mux_memory(u32::MAX as usize + 1)
+            .build()
+            .unwrap_err();
+        assert!(matches!(
+            err.0,
+            tlsn_mux::ConfigError::ReceiveWindowTooLarge { .. }
         ));
     }
 
