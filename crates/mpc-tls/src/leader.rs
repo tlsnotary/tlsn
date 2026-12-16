@@ -754,6 +754,14 @@ impl MpcTlsLeader {
         }
     }
 
+    /// Returns whether an alert record is waiting to be decrypted.
+    pub(crate) fn has_pending_alert(&self) -> bool {
+        match &self.state {
+            State::Active { core, .. } => core.record_layer.has_pending_alert(),
+            _ => false,
+        }
+    }
+
     /// Closes the connection.
     #[instrument(name = "close_connection", level = "debug", skip_all, err)]
     pub(crate) async fn close_connection(&mut self) -> Result<(), MpcTlsError> {

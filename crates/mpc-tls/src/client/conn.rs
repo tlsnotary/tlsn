@@ -113,6 +113,17 @@ impl ClientConnection {
         self.common_state.has_received_close_notify
     }
 
+    /// Returns whether the peer has sent an alert that is still queued behind
+    /// deferred application data.
+    ///
+    /// The alert is treated as the end of the peer's TLS stream. Whether it is
+    /// a `close_notify` is checked once the connection is closed and the
+    /// record is decrypted, so any other alert fails the session there.
+    /// Returns `false` once the connection is closed.
+    pub fn has_pending_alert(&self) -> bool {
+        self.common_state.backend.has_pending_alert()
+    }
+
     /// Initiate the TLS protocol
     pub async fn start(&mut self) -> Result<(), Error> {
         let state = match mem::replace(&mut self.state, Err(Error::HandshakeNotComplete)) {
