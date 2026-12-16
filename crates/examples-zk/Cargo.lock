@@ -4913,7 +4913,7 @@ dependencies = [
 [[package]]
 name = "tlsn-mux"
 version = "0.1.0"
-source = "git+https://github.com/tlsnotary/tlsn-utils?rev=e2f31e6a30bc5d1641ed6407fb1a38a595e523ce#e2f31e6a30bc5d1641ed6407fb1a38a595e523ce"
+source = "git+https://github.com/tlsnotary/tlsn-utils?rev=400150046c6a888f9b9253a737a88aa2c19694b0#400150046c6a888f9b9253a737a88aa2c19694b0"
 dependencies = [
  "blake3",
  "futures",

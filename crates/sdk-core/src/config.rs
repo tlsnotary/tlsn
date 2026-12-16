@@ -20,11 +20,19 @@ pub enum ProverMode {
 pub struct SessionOptions {
     /// Maximum number of concurrent mux streams per session.
     ///
-    /// Defaults to 512 when unset. The session receive window (1 GiB) caps this
-    /// at 4096. Both peers must configure the same limit, as it is not
-    /// negotiated.
+    /// Defaults to 512 when unset. This limits active stream slots and is
+    /// independent of the receive windows. Both peers must configure the same
+    /// limit, as it is not negotiated.
     #[serde(default)]
     pub max_num_streams: Option<usize>,
+    /// Maximum memory budget for the mux receive buffers per session, in
+    /// bytes.
+    ///
+    /// Defaults to 20 MiB when unset. This bounds both the connection-wide and
+    /// per-stream mux receive windows. Both peers must configure the same
+    /// limit, as it is not negotiated.
+    #[serde(default)]
+    pub max_mux_memory: Option<usize>,
 }
 
 /// Configuration for the Prover.
@@ -176,6 +184,16 @@ impl ProverConfigBuilder {
         self
     }
 
+    /// Sets the maximum memory budget for the mux receive buffers per session,
+    /// in bytes.
+    ///
+    /// Defaults to 20 MiB. Shorthand for setting
+    /// [`SessionOptions::max_mux_memory`].
+    pub fn max_mux_memory(mut self, value: usize) -> Self {
+        self.session.max_mux_memory = Some(value);
+        self
+    }
+
     /// Builds the ProverConfig.
     ///
     /// Returns an error if custom root certificates are invalid or if no root
@@ -296,6 +314,16 @@ impl VerifierConfigBuilder {
         self
     }
 
+    /// Sets the maximum memory budget for the mux receive buffers per session,
+    /// in bytes.
+    ///
+    /// Defaults to 20 MiB. Shorthand for setting
+    /// [`SessionOptions::max_mux_memory`].
+    pub fn max_mux_memory(mut self, value: usize) -> Self {
+        self.session.max_mux_memory = Some(value);
+        self
+    }
+
     /// Builds the VerifierConfig.
     ///
     /// Returns an error if custom root certificates are invalid or if no root
@@ -319,6 +347,9 @@ pub(crate) fn session_config(session: &SessionOptions) -> Result<tlsn::SessionCo
     let mut builder = tlsn::SessionConfig::builder();
     if let Some(max_num_streams) = session.max_num_streams {
         builder = builder.max_num_streams(max_num_streams);
+    }
+    if let Some(max_mux_memory) = session.max_mux_memory {
+        builder = builder.max_mux_memory(max_mux_memory);
     }
     builder.build().map_err(|e| SdkError::config(e.to_string()))
 }

@@ -131,10 +131,12 @@ mod tests {
         let obj = value.unchecked_ref::<js_sys::Object>();
         let session = js_sys::Object::new();
         js_sys::Reflect::set(&session, &"max_num_streams".into(), &4096u32.into()).unwrap();
+        js_sys::Reflect::set(&session, &"max_mux_memory".into(), &(1u32 << 20).into()).unwrap();
         js_sys::Reflect::set(obj, &"session".into(), &session.into()).unwrap();
 
         let config = from_wasm_strict::<ProverConfig>(value).unwrap();
         assert_eq!(config.session.max_num_streams, Some(4096));
+        assert_eq!(config.session.max_mux_memory, Some(1 << 20));
     }
 
     #[wasm_bindgen_test]

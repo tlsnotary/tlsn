@@ -150,6 +150,7 @@ fn convert_verifier_config(config: VerifierConfig) -> Result<CoreVerifierConfig>
 
     builder = builder.session(CoreSessionOptions {
         max_num_streams: config.session.max_num_streams,
+        max_mux_memory: config.session.max_mux_memory,
     });
 
     builder.build().map_err(|e| JsError::new(&e.to_string()))
