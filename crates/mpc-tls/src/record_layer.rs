@@ -277,8 +277,8 @@ impl RecordLayer {
     /// Returns whether an alert record is waiting to be decrypted.
     ///
     /// With deferred decryption an alert that follows application data stays
-    /// queued behind it. Its content type is public, so the peer's TLS close
-    /// can be observed before the record is decrypted.
+    /// queued behind it. Its content type is public, but its description is
+    /// only known once the record is decrypted.
     pub(crate) fn has_pending_alert(&self) -> bool {
         self.decrypt_buffer
             .iter()
