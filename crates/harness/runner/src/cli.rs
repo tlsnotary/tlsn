@@ -5,7 +5,10 @@ use ipnet::Ipv4Net;
 
 use harness_core::bench::{BenchMode, TlsVersion};
 
-use crate::Target;
+use crate::{
+    Target,
+    topology::{ProxyBackend, TopologyKind},
+};
 
 #[derive(Parser)]
 #[command(version, about, name = "tlsn-harness-runner", long_about = None)]
@@ -18,6 +21,13 @@ pub struct Cli {
     /// Subnet to assign harness network interfaces.
     #[arg(long, default_value = "10.250.0.0/24", env = "SUBNET")]
     pub subnet: Ipv4Net,
+    /// Network topology to use. `auto` selects netns on Linux and loopback on
+    /// other platforms.
+    #[arg(long, default_value = "auto", env = "HARNESS_TOPOLOGY")]
+    pub topology: TopologyKind,
+    /// Proxy backend used for shaped links in local topologies.
+    #[arg(long, default_value = "forwarder", env = "HARNESS_PROXY_BACKEND")]
+    pub proxy_backend: ProxyBackend,
     /// Run browser in headed mode (visible window) for debugging.
     /// Works with both X11 and Wayland.
     #[arg(long)]
@@ -107,6 +117,37 @@ mod tests {
         let mut argv = vec!["tlsn-harness-runner", "bench"];
         argv.extend_from_slice(args);
         Cli::try_parse_from(argv).unwrap().command
+    }
+
+    #[test]
+    fn topology_defaults_to_auto_and_accepts_explicit_values() {
+        let cli = Cli::try_parse_from(["tlsn-harness-runner", "info"]).unwrap();
+        assert_eq!(cli.topology, TopologyKind::Auto);
+
+        for (arg, expected) in [
+            ("auto", TopologyKind::Auto),
+            ("netns", TopologyKind::Netns),
+            ("loopback", TopologyKind::Loopback),
+        ] {
+            let cli =
+                Cli::try_parse_from(["tlsn-harness-runner", "--topology", arg, "info"]).unwrap();
+            assert_eq!(cli.topology, expected);
+        }
+    }
+
+    #[test]
+    fn proxy_backend_defaults_to_forwarder_and_accepts_explicit_value() {
+        let cli = Cli::try_parse_from(["tlsn-harness-runner", "info"]).unwrap();
+        assert_eq!(cli.proxy_backend, ProxyBackend::Forwarder);
+
+        let cli = Cli::try_parse_from([
+            "tlsn-harness-runner",
+            "--proxy-backend",
+            "forwarder",
+            "info",
+        ])
+        .unwrap();
+        assert_eq!(cli.proxy_backend, ProxyBackend::Forwarder);
     }
 
     #[test]

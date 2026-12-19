@@ -1,9 +1,9 @@
 pub mod cli;
 mod executor;
 mod log;
-mod network;
 pub(crate) mod rpc;
 mod server_fixture;
+mod topology;
 pub mod wasm_server;
 mod ws_proxy;
 
@@ -15,11 +15,7 @@ use csv::WriterBuilder;
 use harness_core::{
     ExecutorConfig, Id, IoMode, Role, TEST_APP_BANDWIDTH, TEST_APP_DELAY, TEST_PROTO_BANDWIDTH,
     TEST_PROTO_DELAY,
-    bench::{
-        BenchItems, BenchMode, BenchOutput, Measurement, TlsVersion, WARM_UP_BENCH,
-        WARM_UP_BENCH_PROXY,
-    },
-    network::NetworkConfig,
+    bench::{BenchItems, BenchOutput, Measurement, TlsVersion, WARM_UP_BENCH, WARM_UP_BENCH_PROXY},
     rpc::{BenchCmd, TestCmd},
     test::TestStatus,
 };
@@ -29,8 +25,9 @@ use tracing::debug;
 use cli::{Cli, Command};
 use executor::Executor;
 use server_fixture::ServerFixture;
+use topology::{Topology, TopologyNode};
 
-use crate::{cli::Route, network::Network, wasm_server::WasmServer, ws_proxy::WsProxy};
+use crate::{cli::Route, wasm_server::WasmServer, ws_proxy::WsProxy};
 
 /// Statistics for a benchmark configuration
 #[derive(Debug, Clone)]
@@ -147,7 +144,7 @@ pub enum Target {
 }
 
 struct Runner {
-    network: Network,
+    topology: Topology,
     server_fixture: ServerFixture,
     wasm_server: WasmServer,
     proto_proxy: WsProxy,
@@ -182,13 +179,15 @@ impl Runner {
         let Cli {
             target,
             subnet,
+            topology: topology_kind,
+            proxy_backend,
             headed,
             ..
         } = cli;
         let current_path = std::env::current_exe().unwrap();
         let fixture_path = current_path.parent().unwrap().join("server-fixture");
-        let network_config = NetworkConfig::new(*subnet);
-        let network = Network::new(network_config.clone())?;
+        let topology = Topology::new(*topology_kind, *subnet, *proxy_backend)?;
+        let network_config = topology.config().clone();
 
         // Collect display env vars once if headed mode is enabled
         let display_env = if *headed {
@@ -197,18 +196,21 @@ impl Runner {
             Vec::new()
         };
 
-        let server_fixture =
-            ServerFixture::new(fixture_path, network.ns_app().clone(), network_config.app);
-        let wasm_server = WasmServer::new(
-            network.ns_0().clone(),
-            current_path.parent().unwrap().join("wasm-server"),
-            network_config.wasm,
+        let server_fixture = ServerFixture::new(
+            fixture_path,
+            topology.launch_context(TopologyNode::App),
+            network_config.app.bind,
         );
-        let proto_proxy = WsProxy::new(network_config.proto_proxy)
-            .local_address(network_config.proto_proxy.0.into());
-        let app_proxy = WsProxy::new(network_config.app_proxy);
+        let wasm_server = WasmServer::new(
+            topology.launch_context(TopologyNode::Prover),
+            current_path.parent().unwrap().join("wasm-server"),
+            network_config.wasm.bind,
+        );
+        let proto_proxy = WsProxy::new(network_config.proto_proxy.bind)
+            .local_address(network_config.proto_proxy.connect.0.into());
+        let app_proxy = WsProxy::new(network_config.app_proxy.bind);
         let exec_p = Executor::new(
-            network.ns_0().clone(),
+            topology.launch_context(TopologyNode::Prover),
             ExecutorConfig::builder()
                 .id(Id::Zero)
                 .io_mode(IoMode::Client)
@@ -218,7 +220,7 @@ impl Runner {
             display_env.clone(),
         );
         let exec_v = Executor::new(
-            network.ns_1().clone(),
+            topology.launch_context(TopologyNode::Verifier),
             ExecutorConfig::builder()
                 .id(Id::One)
                 .io_mode(IoMode::Server)
@@ -229,7 +231,7 @@ impl Runner {
         );
 
         Ok(Self {
-            network,
+            topology,
             server_fixture,
             wasm_server,
             proto_proxy,
@@ -245,6 +247,8 @@ impl Runner {
             return Ok(());
         }
 
+        self.topology.preflight().await?;
+        self.topology.start().await?;
         self.server_fixture.start()?;
         self.wasm_server.start()?;
         self.proto_proxy.start().await?;
@@ -309,11 +313,13 @@ pub async fn main() -> Result<()> {
             };
 
             runner
-                .network
-                .set_proto_config(TEST_PROTO_BANDWIDTH, TEST_PROTO_DELAY)?;
+                .topology
+                .set_proto_config(TEST_PROTO_BANDWIDTH, TEST_PROTO_DELAY)
+                .await?;
             runner
-                .network
-                .set_app_config(TEST_APP_BANDWIDTH, TEST_APP_DELAY)?;
+                .topology
+                .set_app_config(TEST_APP_BANDWIDTH, TEST_APP_DELAY)
+                .await?;
 
             let mut success = 0;
             let mut failed = 0;
@@ -413,6 +419,18 @@ pub async fn main() -> Result<()> {
                 }
             }
 
+            if !runner.topology.supports_traffic_shaping()
+                && benches.iter().any(|bench| {
+                    bench.bandwidth > 0 || bench.protocol_latency > 0 || bench.app_latency > 0
+                })
+            {
+                anyhow::bail!(
+                    "traffic shaping is not supported by the {} topology; run benchmarks with \
+                     --topology netns on Linux",
+                    runner.topology.name()
+                );
+            }
+
             runner.start_services().await?;
             runner.exec_p.start().await?;
             runner.exec_v.start().await?;
@@ -451,11 +469,13 @@ pub async fn main() -> Result<()> {
                 ));
 
                 runner
-                    .network
-                    .set_proto_config(config.bandwidth, config.protocol_latency.div_ceil(2))?;
+                    .topology
+                    .set_proto_config(config.bandwidth, config.protocol_latency.div_ceil(2))
+                    .await?;
                 runner
-                    .network
-                    .set_app_config(config.bandwidth, config.app_latency.div_ceil(2))?;
+                    .topology
+                    .set_app_config(config.bandwidth, config.app_latency.div_ceil(2))
+                    .await?;
 
                 // Wait for the network to stabilize
                 tokio::time::sleep(Duration::from_millis(100)).await;
@@ -521,31 +541,47 @@ pub async fn main() -> Result<()> {
             tokio::signal::ctrl_c().await?;
         }
         Command::Setup {} => {
-            runner.network.create()?;
+            runner.topology.create()?;
 
             println!("network created");
-            runner.network.print_network();
+            runner.topology.print_network();
         }
         Command::Clean {} => {
-            runner.network.delete()?;
+            runner.topology.delete()?;
 
             println!("network deleted");
         }
         Command::Info {} => {
-            runner.network.print_network();
+            runner.topology.print_network();
         }
         Command::SetNetwork {
             route,
             bandwidth,
             latency: delay,
-        } => match route {
-            Route::Protocol => runner
-                .network
-                .set_proto_config(bandwidth, delay.div_ceil(2))?,
-            Route::App => runner
-                .network
-                .set_app_config(bandwidth, delay.div_ceil(2))?,
-        },
+        } => {
+            if !runner.topology.supports_persistent_shaping() {
+                anyhow::bail!(
+                    "set-network is only supported by persistent topologies; the {} topology \
+                     configures traffic shaping per run",
+                    runner.topology.name()
+                );
+            }
+
+            match route {
+                Route::Protocol => {
+                    runner
+                        .topology
+                        .set_proto_config(bandwidth, delay.div_ceil(2))
+                        .await?
+                }
+                Route::App => {
+                    runner
+                        .topology
+                        .set_app_config(bandwidth, delay.div_ceil(2))
+                        .await?
+                }
+            }
+        }
     }
 
     // Shut down the executors before exiting.
@@ -557,6 +593,7 @@ pub async fn main() -> Result<()> {
     {
         eprintln!("executor shutdown timed out");
     }
+    runner.topology.shutdown();
 
     if exit_code != 0 {
         std::process::exit(exit_code);
@@ -568,6 +605,7 @@ pub async fn main() -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use harness_core::bench::BenchMode;
 
     #[test]
     fn bench_stats_median_handles_empty_odd_and_even_samples() {

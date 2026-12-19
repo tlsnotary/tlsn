@@ -27,8 +27,25 @@ With the harness built, run the following to see the available commands and opti
 
 ## Network setup
 
-Running the harness requires root privileges to be able to set up a virtual network. Before running tests or benchmarks, first
-set up the network.
+The harness supports two topologies, selected with `--topology` (or the
+`HARNESS_TOPOLOGY` environment variable):
+
+- `netns` (default on Linux): uses Linux network namespaces and veth interfaces.
+  Requires root privileges to set up the virtual network and supports `tc`
+  traffic shaping.
+- `loopback` (default on other platforms): runs everything on `127.0.0.1` with
+  dynamically allocated ports and requires no setup or root privileges.
+
+  Protocol and app links use in-process TCP forwarders with distinct bind and
+  connect addresses. Traffic shaping is not yet implemented for the loopback
+  topology: tests run unshaped with a warning, and benchmarks that require
+  shaping are rejected.
+
+For local topologies, `--proxy-backend` selects the link proxy backend
+(currently `forwarder`).
+
+Before running tests or benchmarks with the netns topology, first set up the
+network.
 
 ```sh
 sudo ./bin/runner setup
@@ -39,6 +56,9 @@ This network can be torn down simply by running:
 ```sh
 sudo ./bin/runner clean
 ```
+
+`set-network` only applies to the persistent `netns` topology. Local topologies
+are configured per run by the test/bench flow.
 
 ## Tests
 

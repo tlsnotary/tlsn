@@ -9,19 +9,19 @@ use tokio::net::TcpListener;
 use tower::ServiceBuilder;
 use tower_http::{services::ServeDir, set_header::SetResponseHeaderLayer};
 
-use crate::network::Namespace;
+use crate::topology::LaunchContext;
 
 pub struct WasmServer {
-    namespace: Namespace,
+    launch: LaunchContext,
     path: PathBuf,
     addr: (Ipv4Addr, u16),
     handle: Option<duct::Handle>,
 }
 
 impl WasmServer {
-    pub fn new(namespace: Namespace, path: PathBuf, addr: (Ipv4Addr, u16)) -> Self {
+    pub fn new(launch: LaunchContext, path: PathBuf, addr: (Ipv4Addr, u16)) -> Self {
         Self {
-            namespace,
+            launch,
             path,
             addr,
             handle: None,
@@ -30,20 +30,16 @@ impl WasmServer {
 
     /// Spawns a new wasm server.
     pub fn start(&mut self) -> Result<()> {
-        let handle = duct::cmd!(
-            "sudo",
-            "ip",
-            "netns",
-            "exec",
-            &self.namespace.name(),
-            "env",
-            format!("ADDR={}", self.addr.0),
-            format!("PORT={}", self.addr.1),
-            &self.path,
-        )
-        .stderr_capture()
-        .stdout_capture()
-        .start()?;
+        let envs = [
+            ("ADDR".into(), self.addr.0.to_string().into()),
+            ("PORT".into(), self.addr.1.to_string().into()),
+        ];
+        let handle = self
+            .launch
+            .command(&self.path, &[], &envs, None)
+            .stderr_capture()
+            .stdout_capture()
+            .start()?;
 
         self.handle = Some(handle);
 

@@ -18,8 +18,8 @@ async fn main() -> anyhow::Result<()> {
     let config: ExecutorConfig = serde_json::from_str(&config)?;
 
     let rpc_addr = match config.id() {
-        Id::Zero => config.network().rpc_0,
-        Id::One => config.network().rpc_1,
+        Id::Zero => config.network().rpc_0.bind,
+        Id::One => config.network().rpc_1.bind,
     };
 
     let listener = TcpListener::bind(rpc_addr).await?;
