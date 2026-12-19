@@ -16,7 +16,7 @@ use tls_core::msgs::{
 use crate::{
     connection::TranscriptLength,
     fixtures::ConnectionFixture,
-    transcript::{ContentType, Record, TlsTranscript},
+    transcript::{ContentType, Record, Tls12Transcript, TlsTranscript, TlsTranscriptBody},
 };
 
 /// The key used for encryption of the sent and received transcript.
@@ -53,7 +53,6 @@ impl TranscriptGenerator {
         let tlsn = ConnectionFixture::tlsnotary(transcript_len);
 
         let time = tlsn.connection_info.time;
-        let version = tlsn.connection_info.version;
 
         let cf_vd: [u8; 12] = rng.random();
         let sf_vd: [u8; 12] = rng.random();
@@ -69,15 +68,17 @@ impl TranscriptGenerator {
 
         TlsTranscript {
             time,
-            version,
             server_signature: Some(tlsn.server_cert_data.sig),
             server_cert_chain: Some(tlsn.server_cert_data.certs),
-            certificate_binding: tlsn.server_cert_data.binding,
-            cf_hash: None,
-            session_hash: None,
-            sf_hash: None,
+            client_sni: None,
             sent,
             recv,
+            body: TlsTranscriptBody::Tls12(Tls12Transcript {
+                certificate_binding: tlsn.server_cert_data.binding,
+                cf_hash: None,
+                session_hash: None,
+                sf_hash: None,
+            }),
         }
     }
 
@@ -106,14 +107,14 @@ impl TranscriptGenerator {
         let mut ciphertext = payload.split_off(8);
         let tag = ciphertext.split_off(ciphertext.len() - 16);
 
-        Record {
+        Record::tls12(
             seq,
-            typ: ContentType::ApplicationData,
-            plaintext: Some(plaintext.to_vec()),
-            explicit_nonce: explicit_nonce.to_vec(),
+            ContentType::ApplicationData,
+            Some(plaintext.to_vec()),
+            explicit_nonce.to_vec(),
             ciphertext,
-            tag: Some(tag),
-        }
+            Some(tag),
+        )
     }
 
     fn gen_finished_record(&self, vd: [u8; 12]) -> Record {
@@ -141,14 +142,14 @@ impl TranscriptGenerator {
         let mut ciphertext = payload.split_off(8);
         let tag = ciphertext.split_off(ciphertext.len() - 16);
 
-        Record {
-            seq: 0,
-            typ: ContentType::Handshake,
-            plaintext: Some(plaintext),
-            explicit_nonce: explicit_nonce.to_vec(),
+        Record::tls12(
+            0,
+            ContentType::Handshake,
+            Some(plaintext),
+            explicit_nonce.to_vec(),
             ciphertext,
-            tag: Some(tag),
-        }
+            Some(tag),
+        )
     }
 }
 

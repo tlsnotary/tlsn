@@ -1,0 +1,1218 @@
+//! TLS 1.3 transcript construction: handshake-flight decryption/validation,
+//! certificate binding extraction, transcript hashes, and application-epoch
+//! record framing.
+
+use tls_core::{
+    cipher::TAG_LEN,
+    msgs::{
+        codec::Reader,
+        enums::{
+            CipherSuite, ContentType as TlsContentType, HandshakeType, ProtocolVersion,
+            SignatureScheme,
+        },
+        handshake::{HandshakeMessagePayload, HandshakePayload},
+        message::OpaqueMessage,
+    },
+};
+
+use crate::{
+    connection::{
+        CertBinding, CertBindingV1_3, ServerSignature, SignatureAlgorithm, SignatureScheme13,
+    },
+    webpki::CertificateDer,
+};
+
+use super::super::{
+    ContentType, Record, Tls13RecordMeta, Tls13Transcript, TlsTranscript, TlsTranscriptBody,
+    TlsTranscriptBuilder, TlsTranscriptError,
+    tls13_crypto::{decrypt_record, decrypt_record_inner, finished_key, traffic_keys, verify_data},
+};
+use super::common::{
+    extract_client_sni, leading_handshake_bytes, parse_single_handshake, scan_handshake_messages,
+    sha256_concat, validate_seq,
+};
+
+/// Inner content type of a TLS 1.3 handshake record (RFC 8446 §5).
+const HANDSHAKE_INNER_TYPE: u8 = 0x16;
+
+/// Skips middlebox-compatibility ChangeCipherSpec records starting at `idx`.
+fn skip_ccs(records: &[OpaqueMessage], mut idx: usize) -> usize {
+    while let Some(record) = records.get(idx) {
+        if record.typ == TlsContentType::ChangeCipherSpec {
+            idx += 1;
+        } else {
+            break;
+        }
+    }
+    idx
+}
+
+/// Where the application epoch begins in each direction after the TLS 1.3
+/// handshake-epoch records have been consumed, plus the key-schedule transcript
+/// hashes derived from the cleartext handshake.
+struct Handshake13Output {
+    sent_app_start: usize,
+    recv_app_start: usize,
+    /// `h2 = H(ClientHello..ServerHello)` — the `set_sh_hash` input.
+    h2: [u8; 32],
+    /// `h3 = H(ClientHello..server Finished)` — the `set_sf_hash` input.
+    h3: [u8; 32],
+}
+
+/// Validates TLS 1.3 application-epoch records. Each direction starts a new
+/// record epoch, so the first record must have sequence number 0 and the
+/// remaining records must be strictly increasing.
+fn validate_tls13_seq(records: &[Record]) -> Result<(), TlsTranscriptError> {
+    if let Some(first) = records.first()
+        && first.seq != 0
+    {
+        return Err(TlsTranscriptError::validation(format!(
+            "first TLS 1.3 app-epoch record should have sequence number 0, but has {}",
+            first.seq
+        )));
+    }
+
+    validate_seq(records)
+}
+
+impl<'a> TlsTranscriptBuilder<'a> {
+    /// Builds a TLS 1.3 [`TlsTranscript`].
+    ///
+    /// With `tls_sent`/`tls_recv` and
+    /// [`handshake_secrets`](Self::handshake_secrets) available, decrypts
+    /// and verifies the handshake flight in the clear (cert chain
+    /// extraction, CertificateVerify and both Finished checks),
+    /// derives [`CertBinding::V1_3`], and frames the application-epoch records.
+    /// Otherwise it falls back to pre-supplied records + binding.
+    pub(super) fn build_v1_3(
+        mut self,
+        time: u64,
+        sent_raw: Option<Vec<OpaqueMessage>>,
+        recv_raw: Option<Vec<OpaqueMessage>>,
+    ) -> Result<TlsTranscript, TlsTranscriptError> {
+        let client_sni = extract_client_sni(sent_raw.as_deref())?;
+        let mut tls13_sh_hash = None;
+        let mut tls13_sf_hash = None;
+        let (sent, recv) = if let (Some(sent_raw), Some(recv_raw), Some((c_hs, s_hs))) =
+            (&sent_raw, &recv_raw, self.handshake_secrets)
+        {
+            let out = self.parse_handshake_components_v1_3(sent_raw, recv_raw, &c_hs, &s_hs)?;
+            // `h2`/`h3` feed the ZK key schedule's `set_sh_hash`/`set_sf_hash`
+            // in the proxy finalize flow.
+            tls13_sh_hash = Some(out.h2);
+            tls13_sf_hash = Some(out.h3);
+
+            // Per-direction framing:
+            //   1. application traffic secrets -> decrypt in the builder (the prover; the
+            //      single source of truth for inner framing);
+            //   2. prover-declared metadata -> frame without keys (the verifier).
+            // One of these is required to frame the application-epoch records.
+            let (c_ap_keys, s_ap_keys) = match self.app_traffic_secrets {
+                Some((c_ap, s_ap)) => (Some(traffic_keys(&c_ap)), Some(traffic_keys(&s_ap))),
+                None => (None, None),
+            };
+
+            // Pre-supplied records need no application framing.
+            let sent = if let Some(records_sent) = self.records_sent.take() {
+                records_sent
+            } else {
+                let sent_framing = if let Some((key, iv)) = c_ap_keys {
+                    Tls13Framing::Decrypt { key, iv }
+                } else if let Some(meta) = &self.tls13_record_meta {
+                    Tls13Framing::Meta(&meta.sent)
+                } else {
+                    return Err(TlsTranscriptError::missing(
+                        "TLS 1.3 application framing requires application traffic secrets or record metadata",
+                    ));
+                };
+
+                parse_records_tls13(sent_raw, sent_framing, out.sent_app_start)?
+            };
+            let recv = if let Some(records_recv) = self.records_recv.take() {
+                records_recv
+            } else {
+                let recv_framing = if let Some((key, iv)) = s_ap_keys {
+                    Tls13Framing::Decrypt { key, iv }
+                } else if let Some(meta) = &self.tls13_record_meta {
+                    Tls13Framing::Meta(&meta.recv)
+                } else {
+                    return Err(TlsTranscriptError::missing(
+                        "TLS 1.3 application framing requires application traffic secrets or record metadata",
+                    ));
+                };
+
+                parse_records_tls13(recv_raw, recv_framing, out.recv_app_start)?
+            };
+            (sent, recv)
+        } else {
+            // Reconstruction path: the handshake was verified elsewhere; the
+            // app-epoch records and the binding are supplied directly.
+            let sent = self.records_sent.take().ok_or_else(|| {
+                TlsTranscriptError::missing(
+                    "sent records (TLS 1.3 needs tls_sent + handshake_secrets, or pre-built records)",
+                )
+            })?;
+            let recv = self
+                .records_recv
+                .take()
+                .ok_or_else(|| TlsTranscriptError::missing("recv records"))?;
+            (sent, recv)
+        };
+        // Per-epoch sequence numbers start at 0 for each direction.
+        validate_tls13_seq(&sent)?;
+        validate_tls13_seq(&recv)?;
+
+        let certificate_binding = self
+            .certificate_binding
+            .ok_or_else(|| TlsTranscriptError::missing("certificate binding"))?;
+
+        Ok(TlsTranscript {
+            time,
+            server_signature: self.server_signature,
+            server_cert_chain: self.server_cert_chain,
+            client_sni,
+            sent,
+            recv,
+            body: TlsTranscriptBody::Tls13(Tls13Transcript {
+                certificate_binding,
+                sh_hash: tls13_sh_hash,
+                sf_hash: tls13_sf_hash,
+            }),
+        })
+    }
+
+    /// Decrypts and verifies the TLS 1.3 handshake flight in the clear and
+    /// populates the certificate binding, chain and signature. Returns where
+    /// the application epoch begins in each direction.
+    fn parse_handshake_components_v1_3(
+        &mut self,
+        sent_records: &[OpaqueMessage],
+        recv_records: &[OpaqueMessage],
+        c_hs: &[u8; 32],
+        s_hs: &[u8; 32],
+    ) -> Result<Handshake13Output, TlsTranscriptError> {
+        // 1. Plaintext ClientHello / ServerHello (leading handshake records).
+        let (ch_bytes, sent_hs_end) = leading_handshake_bytes(sent_records);
+        let (sh_bytes, recv_hs_end) = leading_handshake_bytes(recv_records);
+        if ch_bytes.is_empty() {
+            return Err(TlsTranscriptError::parse("missing plaintext ClientHello"));
+        }
+        if sh_bytes.is_empty() {
+            return Err(TlsTranscriptError::parse("missing plaintext ServerHello"));
+        }
+
+        // Validate ServerHello: TLS 1.3, supported suite, no PSK, no HRR.
+        let server_hello = parse_single_handshake(&sh_bytes, "ServerHello")?;
+        match &server_hello.payload {
+            HandshakePayload::ServerHello(sh) => {
+                if sh.cipher_suite != CipherSuite::TLS13_AES_128_GCM_SHA256 {
+                    return Err(TlsTranscriptError::validation(format!(
+                        "unsupported TLS 1.3 cipher suite: {:?} (only TLS13_AES_128_GCM_SHA256)",
+                        sh.cipher_suite
+                    )));
+                }
+                if sh.get_psk_index().is_some() {
+                    return Err(TlsTranscriptError::validation(
+                        "TLS 1.3 pre_shared_key (PSK) handshakes are not supported",
+                    ));
+                }
+            }
+            HandshakePayload::HelloRetryRequest(_) => {
+                return Err(TlsTranscriptError::validation(
+                    "TLS 1.3 HelloRetryRequest is not supported",
+                ));
+            }
+            _ => {
+                return Err(TlsTranscriptError::parse(
+                    "first received handshake message is not ServerHello",
+                ));
+            }
+        }
+
+        // Sanity check the ClientHello.
+        let client_hello = parse_single_handshake(&ch_bytes, "ClientHello")?;
+        if !matches!(client_hello.payload, HandshakePayload::ClientHello(_)) {
+            return Err(TlsTranscriptError::parse(
+                "first sent handshake message is not ClientHello",
+            ));
+        }
+
+        // 2. Decrypt the server handshake-epoch records with `s_hs` and
+        // reassemble the EncryptedExtensions..Finished message stream. `h2 =
+        // H(CH..SH)` is the `set_sh_hash` input of the ZK key schedule; it is
+        // returned for the finalize flow.
+        let h2 = sha256_concat(&[&ch_bytes, &sh_bytes]);
+        let (s_key, s_iv) = traffic_keys(s_hs);
+        let mut server_stream = Vec::new();
+        let mut server_seq = 0u64;
+        let mut recv_idx = skip_ccs(recv_records, recv_hs_end);
+        let mut flight_scan = 0usize;
+        loop {
+            let record = recv_records.get(recv_idx).ok_or_else(|| {
+                TlsTranscriptError::parse("server handshake flight ended before Finished")
+            })?;
+            let (inner_type, content) =
+                decrypt_record(&s_key, &s_iv, server_seq, &record.payload.0)?;
+            if inner_type != HANDSHAKE_INNER_TYPE {
+                return Err(TlsTranscriptError::validation(format!(
+                    "unexpected inner content type {inner_type} in server handshake flight",
+                )));
+            }
+            server_stream.extend_from_slice(&content);
+            server_seq += 1;
+            recv_idx += 1;
+            if handshake_flight_complete(&server_stream, &mut flight_scan) {
+                break;
+            }
+        }
+        let recv_app_start = recv_idx;
+
+        // 3. Parse and validate the server flight messages.
+        let mut reader = Reader::init(&server_stream);
+        let mut msgs = Vec::new();
+        while reader.any_left() {
+            let msg = HandshakeMessagePayload::read_version(&mut reader, ProtocolVersion::TLSv1_3)
+                .ok_or_else(|| {
+                    TlsTranscriptError::parse("failed to parse server handshake message")
+                })?;
+            msgs.push(msg);
+        }
+
+        if !msgs
+            .iter()
+            .any(|m| matches!(m.payload, HandshakePayload::EncryptedExtensions(_)))
+        {
+            return Err(TlsTranscriptError::parse(
+                "missing EncryptedExtensions in server flight",
+            ));
+        }
+        if msgs.iter().any(|m| {
+            matches!(
+                m.payload,
+                HandshakePayload::CertificateRequest(_)
+                    | HandshakePayload::CertificateRequestTLS13(_)
+            )
+        }) {
+            return Err(TlsTranscriptError::validation(
+                "TLS 1.3 client authentication (CertificateRequest) is not supported",
+            ));
+        }
+        let cert_entries = msgs
+            .iter()
+            .find_map(|m| match &m.payload {
+                HandshakePayload::CertificateTLS13(c) => Some(&c.entries),
+                _ => None,
+            })
+            .ok_or_else(|| TlsTranscriptError::parse("missing Certificate in server flight"))?;
+        let cert_verify = msgs
+            .iter()
+            .find_map(|m| match &m.payload {
+                HandshakePayload::CertificateVerify(cv) => Some(cv),
+                _ => None,
+            })
+            .ok_or_else(|| {
+                TlsTranscriptError::parse("missing CertificateVerify in server flight")
+            })?;
+        let server_finished_vd = msgs
+            .iter()
+            .find_map(|m| match &m.payload {
+                HandshakePayload::Finished(f) => Some(&f.0),
+                _ => None,
+            })
+            .ok_or_else(|| TlsTranscriptError::parse("missing server Finished"))?;
+
+        // 4. Transcript hashes over the concatenated handshake messages.
+        let infos = scan_handshake_messages(&server_stream)?;
+        let cert_end = infos
+            .iter()
+            .find(|m| m.typ == HandshakeType::Certificate)
+            .map(|m| m.end)
+            .ok_or_else(|| TlsTranscriptError::parse("missing Certificate offset"))?;
+        let cv_end = infos
+            .iter()
+            .find(|m| m.typ == HandshakeType::CertificateVerify)
+            .map(|m| m.end)
+            .ok_or_else(|| TlsTranscriptError::parse("missing CertificateVerify offset"))?;
+        let finished_end = infos
+            .iter()
+            .find(|m| m.typ == HandshakeType::Finished)
+            .map(|m| m.end)
+            .ok_or_else(|| TlsTranscriptError::parse("missing Finished offset"))?;
+
+        // Finished is the terminal message of the server handshake flight.
+        // Reject any trailing handshake data (duplicate Finished, post-Finished
+        // messages in the handshake epoch, or a partial message), rather than
+        // silently ignoring it and using the first Finished for `h3`.
+        if finished_end != server_stream.len() {
+            return Err(TlsTranscriptError::validation(
+                "trailing handshake data after server Finished",
+            ));
+        }
+
+        // cv_transcript_hash = H(CH..Certificate) — the CertificateVerify input.
+        let cv_transcript_hash = sha256_concat(&[&ch_bytes, &sh_bytes, &server_stream[..cert_end]]);
+        // H(CH..CertificateVerify) — the server Finished input.
+        let sf_input_hash = sha256_concat(&[&ch_bytes, &sh_bytes, &server_stream[..cv_end]]);
+        // h3 = H(CH..server Finished) — the client Finished input.
+        let h3 = sha256_concat(&[&ch_bytes, &sh_bytes, &server_stream[..finished_end]]);
+
+        // 5. Verify the server Finished.
+        let expected_sf = verify_data(&finished_key(s_hs), &sf_input_hash);
+        if server_finished_vd.as_slice() != expected_sf.as_slice() {
+            return Err(TlsTranscriptError::crypto(
+                "server Finished verify_data mismatch",
+            ));
+        }
+
+        // 6. Decrypt and verify the client Finished (client auth is rejected,
+        // so the client transcript ends at the server Finished, i.e. h3).
+        let (c_key, c_iv) = traffic_keys(c_hs);
+        let client_fin_idx = skip_ccs(sent_records, sent_hs_end);
+        let client_fin_record = sent_records
+            .get(client_fin_idx)
+            .ok_or_else(|| TlsTranscriptError::parse("missing client Finished record"))?;
+        let (inner_type, client_fin_content) =
+            decrypt_record(&c_key, &c_iv, 0, &client_fin_record.payload.0)?;
+        if inner_type != HANDSHAKE_INNER_TYPE {
+            return Err(TlsTranscriptError::validation(
+                "client Finished record is not a handshake message",
+            ));
+        }
+        let mut reader = Reader::init(&client_fin_content);
+        let client_fin =
+            HandshakeMessagePayload::read_version(&mut reader, ProtocolVersion::TLSv1_3)
+                .ok_or_else(|| TlsTranscriptError::parse("failed to parse client Finished"))?;
+        let HandshakePayload::Finished(client_vd) = &client_fin.payload else {
+            return Err(TlsTranscriptError::validation(
+                "expected client Finished message",
+            ));
+        };
+        let expected_cf = verify_data(&finished_key(c_hs), &h3);
+        if client_vd.0.as_slice() != expected_cf.as_slice() {
+            return Err(TlsTranscriptError::crypto(
+                "client Finished verify_data mismatch",
+            ));
+        }
+        let sent_app_start = client_fin_idx + 1;
+
+        // 7. Build the certificate binding, chain and signature.
+        let certs: Vec<CertificateDer> = cert_entries
+            .iter()
+            .map(|e| CertificateDer(e.cert.0.clone()))
+            .collect();
+
+        let sig_scheme = match cert_verify.scheme {
+            SignatureScheme::ECDSA_NISTP256_SHA256 => SignatureScheme13::EcdsaSecp256r1Sha256,
+            SignatureScheme::ECDSA_NISTP384_SHA384 => SignatureScheme13::EcdsaSecp384r1Sha384,
+            SignatureScheme::RSA_PSS_SHA256 => SignatureScheme13::RsaPssRsaeSha256,
+            other => {
+                return Err(TlsTranscriptError::validation(format!(
+                    "unsupported TLS 1.3 CertificateVerify signature scheme: {other:?}",
+                )));
+            }
+        };
+        // `alg` is informational for TLS 1.3 — verification keys off
+        // `sig_scheme` and uses the non-legacy RSA-PSS alg (see
+        // `HandshakeData::verify`).
+        let alg = match sig_scheme {
+            SignatureScheme13::EcdsaSecp256r1Sha256 => SignatureAlgorithm::ECDSA_NISTP256_SHA256,
+            SignatureScheme13::EcdsaSecp384r1Sha384 => SignatureAlgorithm::ECDSA_NISTP384_SHA384,
+            SignatureScheme13::RsaPssRsaeSha256 => {
+                SignatureAlgorithm::RSA_PSS_2048_8192_SHA256_LEGACY_KEY
+            }
+        };
+        let signature = ServerSignature {
+            alg,
+            sig: cert_verify.sig.0.clone(),
+        };
+        let binding = CertBinding::V1_3(CertBindingV1_3 {
+            cv_transcript_hash,
+            sig_scheme,
+        });
+
+        if self.server_signature.is_none() {
+            self.server_signature = Some(signature);
+        }
+        if self.server_cert_chain.is_none() {
+            self.server_cert_chain = Some(certs);
+        }
+        if self.certificate_binding.is_none() {
+            self.certificate_binding = Some(binding);
+        }
+
+        Ok(Handshake13Output {
+            sent_app_start,
+            recv_app_start,
+            h2,
+            h3,
+        })
+    }
+}
+
+/// Returns whether `stream` contains a fully-assembled Finished message,
+/// tolerating a trailing partial message split across record boundaries.
+///
+/// `scan_pos` is the offset of the first not-yet-completed handshake message
+/// and only advances past complete messages, so the stream is scanned once
+/// overall — O(total), not O(records²). A server fragmenting its flight across
+/// many records cannot force a quadratic re-scan.
+fn handshake_flight_complete(stream: &[u8], scan_pos: &mut usize) -> bool {
+    while stream.len() >= *scan_pos + 4 {
+        let typ = stream[*scan_pos];
+        let len = u32::from_be_bytes([
+            0,
+            stream[*scan_pos + 1],
+            stream[*scan_pos + 2],
+            stream[*scan_pos + 3],
+        ]) as usize;
+        let end = *scan_pos + 4 + len;
+        if end > stream.len() {
+            // Message incomplete; resume here when more bytes arrive.
+            return false;
+        }
+        if typ == HandshakeType::Finished.get_u8() {
+            return true;
+        }
+        *scan_pos = end;
+    }
+    false
+}
+
+/// Maps a TLS 1.3 inner content-type byte to a [`ContentType`].
+fn inner_content_type(value: u8) -> ContentType {
+    match value {
+        0x14 => ContentType::ChangeCipherSpec,
+        0x15 => ContentType::Alert,
+        0x16 => ContentType::Handshake,
+        0x17 => ContentType::ApplicationData,
+        0x18 => ContentType::Heartbeat,
+        other => ContentType::Unknown(other),
+    }
+}
+
+/// How the TLS 1.3 application-epoch records are framed (`typ`, `plaintext`,
+/// `content_len`) by [`parse_records_tls13`].
+enum Tls13Framing<'a> {
+    /// **Prover** path: decrypt each record with the
+    /// application write key/iv to recover its full inner plaintext
+    /// (`content || type || padding`), then frame from it. This is the
+    /// recommended path — the builder is the single source of truth for the
+    /// inner-plaintext stream and the content boundary.
+    Decrypt { key: [u8; 16], iv: [u8; 12] },
+    /// **Verifier** path: the prover-declared per-record
+    /// `(inner_type, content_len)` metadata, one entry per app-epoch record in
+    /// order. `plaintext` stays `None` (the verifier cannot decrypt); the
+    /// declared values are a *hint* validated by the `type || padding` suffix
+    /// proof.
+    Meta(&'a [Tls13RecordMeta]),
+}
+
+/// Frames the TLS 1.3 application-epoch records.
+///
+/// Records before `app_start` (the plaintext ClientHello/ServerHello, the
+/// ignored CCS, and the encrypted handshake flight) are skipped; `seq`
+/// restarts at 0 for the application epoch. Unlike TLS 1.2 there is no 8-byte
+/// explicit nonce, and `ciphertext` covers the full inner ciphertext (so
+/// `ciphertext.len() == inner_plaintext.len()`); the trailing 16 bytes are the
+/// tag.
+///
+/// The inner [`Record::typ`], [`Record::plaintext`] and [`Record::content_len`]
+/// are derived from `framing` (see [`Tls13Framing`]). For the prover path the
+/// inner type is the last non-zero byte of the inner plaintext, `content` is
+/// what precedes it, and `content_len = inner_len - 1 - padding`. For the
+/// verifier path they come from the prover-declared metadata (validated later
+/// by the suffix proof).
+fn parse_records_tls13(
+    records: &[OpaqueMessage],
+    framing: Tls13Framing<'_>,
+    app_start: usize,
+) -> Result<Vec<Record>, TlsTranscriptError> {
+    let app_records: Vec<&OpaqueMessage> = records.iter().skip(app_start).collect();
+
+    // The verifier-supplied metadata must cover exactly the app-epoch records.
+    if let Tls13Framing::Meta(metas) = &framing
+        && metas.len() != app_records.len()
+    {
+        return Err(TlsTranscriptError::parse(
+            "TLS 1.3 record metadata count does not match the app-epoch records",
+        ));
+    }
+
+    let mut parsed = Vec::new();
+
+    for (i, (seq, record)) in (0u64..).zip(app_records).enumerate() {
+        let body = &record.payload.0;
+        if body.len() < TAG_LEN {
+            return Err(TlsTranscriptError::parse(
+                "TLS 1.3 encrypted record shorter than the AEAD tag",
+            ));
+        }
+        let ct_len = body.len() - TAG_LEN;
+        let ciphertext = body[..ct_len].to_vec();
+        let tag = body[ct_len..].to_vec();
+
+        // Frames one record from its recovered inner plaintext
+        // (`content || type || padding`): the inner type is the last non-zero
+        // byte, `content` is what precedes it.
+        let frame_from_inner = |inner: &[u8]| -> Result<_, TlsTranscriptError> {
+            let type_pos = inner.iter().rposition(|&b| b != 0).ok_or_else(|| {
+                TlsTranscriptError::parse("TLS 1.3 inner plaintext is all zero padding")
+            })?;
+            Ok((
+                inner_content_type(inner[type_pos]),
+                Some(inner[..type_pos].to_vec()),
+                Some(type_pos),
+            ))
+        };
+
+        let (typ, plaintext, content_len) = match &framing {
+            Tls13Framing::Decrypt { key, iv } => {
+                let inner = decrypt_record_inner(key, iv, seq, body)?;
+                frame_from_inner(&inner)?
+            }
+            Tls13Framing::Meta(metas) => {
+                let m = metas[i];
+                // Validate the declared inner type and content boundary. The
+                // suffix proof later pins them against the wire ciphertext; the
+                // checks here prevent a zero type (hiding a record) or an
+                // out-of-range content length from reaching the proof.
+                m.validate(ct_len)?;
+                (
+                    inner_content_type(m.typ),
+                    None,
+                    Some(m.content_len as usize),
+                )
+            }
+        };
+
+        parsed.push(Record::tls13(
+            seq,
+            typ,
+            plaintext,
+            content_len,
+            ciphertext,
+            Some(tag),
+        ));
+    }
+
+    Ok(parsed)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::Tls13Metadata;
+    use super::super::common::parse_raw_records;
+    use super::super::peek_tls_version_and_sh_hash;
+    use super::*;
+    use crate::connection::TlsVersion;
+
+    const SENT: &[u8] = include_bytes!("../../fixtures/tls_sent.bin");
+    const RECV: &[u8] = include_bytes!("../../fixtures/tls_recv.bin");
+    const APP_SENT: &[u8] = include_bytes!("../../fixtures/tls_app_sent.bin");
+    const APP_RECV: &[u8] = include_bytes!("../../fixtures/tls_app_recv.bin");
+
+    // ---- TLS 1.3 builder integration (RFC 8448 "simple 1-RTT handshake") ----
+    //
+    // We assemble a synthetic wire transcript from the published RFC 8448
+    // records and disclosed traffic secrets. This exercises the full 1.3 path:
+    // version detection, handshake-flight decryption + reassembly, server and
+    // client Finished verification, CertBinding::V1_3 extraction, and
+    // application-epoch record framing. The certificate-chain webpki check
+    // lives in `HandshakeData::verify` (deferred to a real fixture) —
+    // RFC 8448's 1024-bit, SAN-less cert is rejected by webpki — so it is not
+    // exercised here.
+    use super::super::super::tls13_crypto::rfc8448;
+
+    /// Synthetic RFC 8448 wire transcript plus the disclosed handshake secrets.
+    struct Rfc8448Wire {
+        tls_sent: Vec<u8>,
+        tls_recv: Vec<u8>,
+        c_hs: [u8; 32],
+        s_hs: [u8; 32],
+    }
+
+    /// Assembles the RFC 8448 wire transcript.
+    fn rfc8448_wire() -> Rfc8448Wire {
+        let ch = rfc8448::record(0x16, &rfc8448::hex(rfc8448::CLIENT_HELLO_MSG));
+        let sh = rfc8448::record(0x16, &rfc8448::hex(rfc8448::SERVER_HELLO_MSG));
+        let flight = rfc8448::record(0x17, &rfc8448::hex(rfc8448::SERVER_FLIGHT_RECORD));
+        let client_fin = rfc8448::record(0x17, &rfc8448::hex(rfc8448::CLIENT_FINISHED_RECORD));
+        let ticket = rfc8448::record(0x17, &rfc8448::hex(rfc8448::SERVER_TICKET_RECORD));
+        let client_app = rfc8448::record(0x17, &rfc8448::hex(rfc8448::CLIENT_APP_RECORD));
+
+        let mut tls_sent = ch;
+        tls_sent.extend_from_slice(&client_fin);
+        tls_sent.extend_from_slice(&client_app);
+
+        let mut tls_recv = sh;
+        tls_recv.extend_from_slice(&flight);
+        tls_recv.extend_from_slice(&ticket);
+
+        Rfc8448Wire {
+            tls_sent,
+            tls_recv,
+            c_hs: rfc8448::hex_arr::<32>(rfc8448::C_HS),
+            s_hs: rfc8448::hex_arr::<32>(rfc8448::S_HS),
+        }
+    }
+
+    #[test]
+    fn test_tls13_build_decrypts_and_verifies_handshake() {
+        let w = rfc8448_wire();
+
+        let transcript = TlsTranscript::builder()
+            .time(0)
+            .tls_sent(&w.tls_sent)
+            .tls_recv(&w.tls_recv)
+            .handshake_secrets(w.c_hs, w.s_hs)
+            .tls13_app_secrets(
+                rfc8448::hex_arr::<32>(rfc8448::C_AP),
+                rfc8448::hex_arr::<32>(rfc8448::S_AP),
+            )
+            .build()
+            .unwrap();
+
+        // Version detected from ServerHello supported_versions.
+        assert_eq!(transcript.version(), TlsVersion::V1_3);
+        assert!(transcript.client_finished().is_none());
+        assert!(transcript.server_finished().is_none());
+        assert!(transcript.cf_vd().is_none());
+        assert!(transcript.sf_vd().is_none());
+
+        // The 1.3-only key-schedule transcript hashes are populated: `h2`
+        // (set_sh_hash input) is the published RFC 8448 value, and `h3`
+        // (set_sf_hash input, the `c ap traffic` derive hash) matches too.
+        // These are `None` for TLS 1.2 (asserted in `test_parse_into_transcript`
+        // implicitly: the 1.2 path leaves them unset).
+        const RFC8448_H3: &str = "9608102a0f1ccc6db6250b7b7e417b1a000eaada3daae4777a7686c9ff83df13";
+        assert_eq!(
+            transcript.tls13_sh_hash(),
+            Some(rfc8448::hex_arr::<32>(rfc8448::H2))
+        );
+        assert_eq!(
+            transcript.tls13_sf_hash(),
+            Some(rfc8448::hex_arr::<32>(RFC8448_H3))
+        );
+
+        // The certificate chain was extracted from the decrypted flight.
+        let certs = transcript.server_cert_chain().expect("cert chain parsed");
+        assert_eq!(certs.len(), 1);
+        assert!(!certs[0].0.is_empty());
+
+        // The binding is V1_3 with a non-zero transcript hash and the RFC 8448
+        // CertificateVerify scheme (rsa_pss_rsae_sha256).
+        let CertBinding::V1_3(binding) = transcript.certificate_binding() else {
+            panic!("expected a TLS 1.3 certificate binding");
+        };
+        assert_ne!(binding.cv_transcript_hash, [0u8; 32]);
+        assert_eq!(binding.sig_scheme, SignatureScheme13::RsaPssRsaeSha256);
+
+        // App epoch: exactly one record per direction, sequence restarts at 0,
+        // no explicit nonce, 16-byte tag, and the full inner ciphertext.
+        assert_eq!(transcript.sent().len(), 1);
+        assert_eq!(transcript.recv().len(), 1);
+        let sent0 = &transcript.sent()[0];
+        assert_eq!(sent0.seq, 0);
+        assert!(sent0.explicit_nonce().is_none());
+        assert_eq!(sent0.tag.as_ref().unwrap().len(), 16);
+        assert_eq!(sent0.typ, ContentType::ApplicationData);
+        // The recv app-epoch record is the NewSessionTicket (inner type
+        // handshake), decrypted with the application traffic secrets.
+        assert_eq!(transcript.recv()[0].typ, ContentType::Handshake);
+
+        // The plaintext transcript holds the 50-byte client payload; the server
+        // NewSessionTicket is filtered out (handshake, not application data).
+        let app = transcript.to_transcript().unwrap();
+        let expected_sent: Vec<u8> = (0u8..=0x31).collect();
+        assert_eq!(app.sent(), expected_sent.as_slice());
+        assert!(app.received().is_empty());
+    }
+
+    #[test]
+    fn test_tls13_build_requires_application_framing() {
+        let w = rfc8448_wire();
+
+        let err = TlsTranscript::builder()
+            .time(0)
+            .tls_sent(&w.tls_sent)
+            .tls_recv(&w.tls_recv)
+            .handshake_secrets(w.c_hs, w.s_hs)
+            .build()
+            .unwrap_err();
+
+        assert!(
+            err.to_string().contains("application framing requires"),
+            "unexpected error: {err}"
+        );
+    }
+
+    #[test]
+    fn test_tls13_seq_must_start_at_zero() {
+        let record = |seq| {
+            Record::tls13(
+                seq,
+                ContentType::ApplicationData,
+                None,
+                Some(0),
+                Vec::new(),
+                None,
+            )
+        };
+
+        assert!(validate_tls13_seq(&[]).is_ok());
+        assert!(validate_tls13_seq(&[record(0), record(1)]).is_ok());
+        assert!(validate_tls13_seq(&[record(1)]).is_err());
+        assert!(validate_tls13_seq(&[record(0), record(0)]).is_err());
+    }
+
+    #[test]
+    fn test_peek_tls_version_and_sh_hash_tls13() {
+        let w = rfc8448_wire();
+
+        // The pre-parse learns the negotiated version and `h2` from the
+        // plaintext wire records alone (no handshake secrets needed) — the
+        // verifier's entry point into the 1.3 finalize flow.
+        let (version, h2) = peek_tls_version_and_sh_hash(&w.tls_sent, &w.tls_recv).unwrap();
+        assert_eq!(version, TlsVersion::V1_3);
+        assert_eq!(h2, rfc8448::hex_arr::<32>(rfc8448::H2));
+    }
+
+    #[test]
+    fn test_tls13_build_rejects_wrong_handshake_secret() {
+        let mut w = rfc8448_wire();
+        // Corrupt the server handshake secret: the AEAD tag must fail.
+        w.s_hs[0] ^= 0x01;
+
+        let err = TlsTranscript::builder()
+            .time(0)
+            .tls_sent(&w.tls_sent)
+            .tls_recv(&w.tls_recv)
+            .handshake_secrets(w.c_hs, w.s_hs)
+            .build();
+
+        assert!(err.is_err());
+    }
+
+    #[test]
+    fn test_tls13_build_rejects_tampered_finished() {
+        let mut w = rfc8448_wire();
+        // Flip a byte inside the server flight ciphertext (after the SH record
+        // and the 5-byte flight header): the AEAD tag check must fail.
+        let sh_len = 5 + rfc8448::hex(rfc8448::SERVER_HELLO_MSG).len();
+        let target = sh_len + 5 + 10;
+        w.tls_recv[target] ^= 0x01;
+
+        let err = TlsTranscript::builder()
+            .time(0)
+            .tls_sent(&w.tls_sent)
+            .tls_recv(&w.tls_recv)
+            .handshake_secrets(w.c_hs, w.s_hs)
+            .build();
+
+        assert!(err.is_err());
+    }
+
+    #[test]
+    fn test_tls13_build_rejects_trailing_handshake_data_after_finished() {
+        let w = rfc8448_wire();
+
+        // Rebuild the server flight record with an extra, structurally valid
+        // handshake message inserted after Finished, but before the inner
+        // content type. Finished must be terminal; the builder must reject it
+        // instead of using the first Finished for `h3` and ignoring the rest.
+        let (s_key, s_iv) = traffic_keys(&rfc8448::hex_arr::<32>(rfc8448::S_HS));
+        let flight_body = rfc8448::hex(rfc8448::SERVER_FLIGHT_RECORD);
+        let inner =
+            super::super::super::tls13_crypto::decrypt_record_inner(&s_key, &s_iv, 0, &flight_body)
+                .expect("decrypt RFC 8448 server flight");
+
+        let type_pos = inner
+            .iter()
+            .rposition(|&b| b != 0)
+            .expect("inner content type");
+        assert_eq!(inner[type_pos], 0x16);
+
+        // HandshakeType::EncryptedExtensions (0x08), body = empty u16
+        // extension list.
+        let trailing = [0x08, 0x00, 0x00, 0x02, 0x00, 0x00];
+        let mut tampered_inner = inner[..type_pos].to_vec();
+        tampered_inner.extend_from_slice(&trailing);
+        tampered_inner.extend_from_slice(&inner[type_pos..]);
+
+        let tampered_body =
+            super::super::super::tls13_crypto::seal_record_inner(&s_key, &s_iv, 0, &tampered_inner);
+
+        let sh_len = 5 + rfc8448::hex(rfc8448::SERVER_HELLO_MSG).len();
+        let flight_len = 5 + flight_body.len();
+        let mut tls_recv = Vec::new();
+        tls_recv.extend_from_slice(&w.tls_recv[..sh_len]);
+        tls_recv.extend_from_slice(&rfc8448::record(0x17, &tampered_body));
+        tls_recv.extend_from_slice(&w.tls_recv[sh_len + flight_len..]);
+
+        let err = TlsTranscript::builder()
+            .time(0)
+            .tls_sent(&w.tls_sent)
+            .tls_recv(&tls_recv)
+            .handshake_secrets(w.c_hs, w.s_hs)
+            .build()
+            .expect_err("trailing handshake data after Finished must be rejected");
+
+        assert!(
+            err.to_string()
+                .contains("trailing handshake data after server Finished"),
+            "unexpected error: {err}"
+        );
+    }
+
+    /// Prover inner-plaintext recovery: given
+    /// the application traffic secrets, the builder decrypts the app-epoch
+    /// records and frames each one's `typ`/`plaintext`/`content_len` from its
+    /// recovered inner plaintext — an application-data record (sent) and a
+    /// NewSessionTicket (recv, excluded from the application transcript).
+    #[test]
+    fn test_tls13_prover_recovers_inner_plaintext() {
+        let w = rfc8448_wire();
+        let c_ap = rfc8448::hex_arr::<32>(rfc8448::C_AP);
+        let s_ap = rfc8448::hex_arr::<32>(rfc8448::S_AP);
+
+        let transcript = TlsTranscript::builder()
+            .time(0)
+            .tls_sent(&w.tls_sent)
+            .tls_recv(&w.tls_recv)
+            .handshake_secrets(w.c_hs, w.s_hs)
+            .tls13_app_secrets(c_ap, s_ap)
+            .build()
+            .unwrap();
+
+        // Sent: one application_data record, content `0x00..=0x31` (50 bytes),
+        // no padding -> content_len == inner ciphertext length minus the type.
+        assert_eq!(transcript.sent().len(), 1);
+        let sent0 = &transcript.sent()[0];
+        assert_eq!(sent0.typ, ContentType::ApplicationData);
+        let expected_sent: Vec<u8> = (0u8..=0x31).collect();
+        assert_eq!(sent0.content_len(), Some(expected_sent.len()));
+        assert_eq!(sent0.plaintext.as_deref(), Some(expected_sent.as_slice()));
+        assert_eq!(sent0.content_len(), Some(sent0.ciphertext.len() - 1));
+
+        // Recv: the NewSessionTicket, classified as handshake (inner 0x16) and
+        // recovered, but excluded from the application transcript.
+        assert_eq!(transcript.recv().len(), 1);
+        let recv0 = &transcript.recv()[0];
+        assert_eq!(recv0.typ, ContentType::Handshake);
+        assert!(recv0.content_len().is_some());
+        assert!(recv0.plaintext.is_some());
+
+        let app = transcript.to_transcript().unwrap();
+        assert_eq!(app.sent(), expected_sent.as_slice());
+        assert!(app.received().is_empty());
+    }
+
+    /// Metadata channel round-trip + verifier framing: the
+    /// prover exports the per-record metadata, it round-trips through the wire
+    /// codec, and the verifier (with no application keys) frames its transcript
+    /// to the *same* `typ`/`content_len` as the prover — holding no plaintext.
+    #[test]
+    fn test_tls13_verifier_frames_from_metadata() {
+        let w = rfc8448_wire();
+        let c_ap = rfc8448::hex_arr::<32>(rfc8448::C_AP);
+        let s_ap = rfc8448::hex_arr::<32>(rfc8448::S_AP);
+
+        let prover = TlsTranscript::builder()
+            .time(0)
+            .tls_sent(&w.tls_sent)
+            .tls_recv(&w.tls_recv)
+            .handshake_secrets(w.c_hs, w.s_hs)
+            .tls13_app_secrets(c_ap, s_ap)
+            .build()
+            .unwrap();
+        let metadata = prover.tls13_record_metadata().unwrap();
+
+        // Round-trip through bincode (the serio mux codec used by the seam).
+        let bytes = bincode::serialize(&metadata).unwrap();
+        let metadata: Tls13Metadata = bincode::deserialize(&bytes).unwrap();
+
+        let verifier = TlsTranscript::builder()
+            .time(0)
+            .tls_sent(&w.tls_sent)
+            .tls_recv(&w.tls_recv)
+            .handshake_secrets(w.c_hs, w.s_hs)
+            .tls13_record_meta(metadata)
+            .build()
+            .unwrap();
+
+        for (p, v) in prover.sent().iter().zip(verifier.sent()) {
+            assert_eq!(v.typ, p.typ);
+            assert_eq!(v.content_len(), p.content_len());
+            assert!(v.plaintext.is_none());
+            assert_eq!(v.ciphertext, p.ciphertext);
+        }
+        for (p, v) in prover.recv().iter().zip(verifier.recv()) {
+            assert_eq!(v.typ, p.typ);
+            assert_eq!(v.content_len(), p.content_len());
+            assert!(v.plaintext.is_none());
+            assert_eq!(v.ciphertext, p.ciphertext);
+        }
+    }
+
+    #[test]
+    fn test_tls13_record_metadata_rejects_tls12_transcript() {
+        let transcript = TlsTranscript::builder()
+            .time(0)
+            .tls_sent(SENT)
+            .tls_recv(RECV)
+            .app_sent(APP_SENT)
+            .app_recv(APP_RECV)
+            .build()
+            .unwrap();
+        assert_eq!(transcript.version(), TlsVersion::V1_2);
+
+        let err = transcript.tls13_record_metadata().unwrap_err();
+        assert!(
+            err.to_string()
+                .contains("only valid for a TLS 1.3 transcript"),
+            "unexpected error: {err}"
+        );
+    }
+
+    #[test]
+    fn test_tls13_record_metadata_requires_content_len() {
+        let w = rfc8448_wire();
+        let c_ap = rfc8448::hex_arr::<32>(rfc8448::C_AP);
+        let s_ap = rfc8448::hex_arr::<32>(rfc8448::S_AP);
+
+        let mut transcript = TlsTranscript::builder()
+            .time(0)
+            .tls_sent(&w.tls_sent)
+            .tls_recv(&w.tls_recv)
+            .handshake_secrets(w.c_hs, w.s_hs)
+            .tls13_app_secrets(c_ap, s_ap)
+            .build()
+            .unwrap();
+
+        // A built 1.3 transcript always has this set; clear it to exercise the
+        // explicit invariant check instead of the old silent fallback.
+        transcript.recv[0].body =
+            crate::transcript::record::RecordBody::Tls13 { content_len: None };
+
+        let err = transcript.tls13_record_metadata().unwrap_err();
+        assert!(
+            err.to_string().contains("TLS 1.3 content_len"),
+            "unexpected error: {err}"
+        );
+    }
+
+    /// `parse_records_tls13` framing on synthetic, self-sealed records that
+    /// include *padding* and a non-application-data inner type, across the
+    /// three framing modes. The `Decrypt` (prover) and `Inner` (pre-decrypted)
+    /// modes recover the content + boundary; the `Meta` (verifier) mode frames
+    /// the same `typ`/`content_len` from the declared metadata without keys.
+    #[test]
+    fn test_tls13_parse_records_framing_synthetic() {
+        let (key, iv) = traffic_keys(&rfc8448::hex_arr::<32>(rfc8448::C_AP));
+
+        // (inner type, content_len, padding) per app-epoch record.
+        let specs = [(0x17u8, 40usize, 5usize), (0x16u8, 20usize, 3usize)];
+
+        let mut wire = Vec::new();
+        let mut metas = Vec::new();
+        for (seq, &(typ, content_len, pad)) in specs.iter().enumerate() {
+            let content: Vec<u8> = (0..content_len).map(|i| (seq * 100 + i) as u8).collect();
+            let mut inner = content.clone();
+            inner.push(typ);
+            inner.resize(content_len + 1 + pad, 0u8);
+            let body =
+                super::super::super::tls13_crypto::seal_record_inner(&key, &iv, seq as u64, &inner);
+            wire.extend_from_slice(&rfc8448::record(0x17, &body));
+            metas.push(Tls13RecordMeta {
+                typ,
+                content_len: content_len as u16,
+            });
+        }
+
+        let records = parse_raw_records(&wire).unwrap();
+
+        // Prover (decrypt) and verifier (metadata) framing must agree on
+        // `typ`/`content_len`; only the prover recovers the plaintext.
+        let by_decrypt =
+            parse_records_tls13(&records, Tls13Framing::Decrypt { key, iv }, 0).unwrap();
+        let by_meta = parse_records_tls13(&records, Tls13Framing::Meta(&metas), 0).unwrap();
+
+        for (i, &(typ, content_len, _pad)) in specs.iter().enumerate() {
+            let expected_typ = inner_content_type(typ);
+            assert_eq!(by_decrypt[i].typ, expected_typ);
+            assert_eq!(by_decrypt[i].content_len(), Some(content_len));
+            assert_eq!(
+                by_decrypt[i].plaintext.as_ref().map(|p| p.len()),
+                Some(content_len)
+            );
+
+            assert_eq!(by_meta[i].typ, expected_typ);
+            assert_eq!(by_meta[i].content_len(), Some(content_len));
+            assert!(by_meta[i].plaintext.is_none());
+        }
+
+        // A metadata list whose length disagrees with the records is rejected.
+        let short = [metas[0]];
+        assert!(parse_records_tls13(&records, Tls13Framing::Meta(&short), 0).is_err());
+
+        // A declared content length that exceeds the inner plaintext is rejected.
+        let bad = [
+            metas[0],
+            Tls13RecordMeta {
+                typ: 0x16,
+                content_len: 10_000,
+            },
+        ];
+        assert!(parse_records_tls13(&records, Tls13Framing::Meta(&bad), 0).is_err());
+    }
+
+    #[test]
+    fn test_tls13_parse_records_rejects_short_and_zero_inner_plaintext() {
+        let (key, iv) = traffic_keys(&rfc8448::hex_arr::<32>(rfc8448::C_AP));
+
+        // A record body shorter than the 16-byte tag is rejected before framing.
+        let short_wire = rfc8448::record(0x17, &[0u8; 15]);
+        let short_records = parse_raw_records(&short_wire).unwrap();
+        let meta = [Tls13RecordMeta {
+            typ: 0x17,
+            content_len: 0,
+        }];
+        assert!(parse_records_tls13(&short_records, Tls13Framing::Meta(&meta), 0).is_err());
+
+        // Decrypted inner plaintext that is all zero padding has no inner type.
+        let body = super::super::super::tls13_crypto::seal_record_inner(&key, &iv, 0, &[0u8; 8]);
+        let wire = rfc8448::record(0x17, &body);
+        let records = parse_raw_records(&wire).unwrap();
+        let err = parse_records_tls13(&records, Tls13Framing::Decrypt { key, iv }, 0).unwrap_err();
+        assert!(err.to_string().contains("all zero padding"));
+    }
+
+    #[test]
+    fn test_tls13_parse_records_meta_accepts_exact_content_boundary() {
+        let (key, iv) = traffic_keys(&rfc8448::hex_arr::<32>(rfc8448::C_AP));
+
+        // No padding: inner = 4 content bytes || 0x17, so inner_len == 5.
+        let content = [1u8, 2, 3, 4];
+        let mut inner = content.to_vec();
+        inner.push(0x17);
+        let body = super::super::super::tls13_crypto::seal_record_inner(&key, &iv, 0, &inner);
+        let wire = rfc8448::record(0x17, &body);
+        let records = parse_raw_records(&wire).unwrap();
+
+        let ok = [Tls13RecordMeta {
+            typ: 0x17,
+            content_len: 4,
+        }];
+        let framed = parse_records_tls13(&records, Tls13Framing::Meta(&ok), 0).unwrap();
+        assert_eq!(framed[0].content_len(), Some(4));
+        assert_eq!(framed[0].typ, ContentType::ApplicationData);
+
+        // content_len == inner_len would leave no room for the inner type.
+        let bad = [Tls13RecordMeta {
+            typ: 0x17,
+            content_len: 5,
+        }];
+        assert!(parse_records_tls13(&records, Tls13Framing::Meta(&bad), 0).is_err());
+    }
+
+    #[test]
+    fn test_tls13_build_rejects_tampered_app_record() {
+        let mut w = rfc8448_wire();
+        // Flip a byte in the client application record (the last record sent).
+        let last = w.tls_sent.len() - 1;
+        w.tls_sent[last] ^= 0x01;
+
+        let err = TlsTranscript::builder()
+            .time(0)
+            .tls_sent(&w.tls_sent)
+            .tls_recv(&w.tls_recv)
+            .handshake_secrets(w.c_hs, w.s_hs)
+            .tls13_app_secrets(
+                rfc8448::hex_arr::<32>(rfc8448::C_AP),
+                rfc8448::hex_arr::<32>(rfc8448::S_AP),
+            )
+            .build()
+            .unwrap_err();
+        assert!(err.to_string().contains("crypto error") || err.to_string().contains("tag"));
+    }
+
+    /// Record-hiding via a zero inner type: a prover declares `typ = 0x00` and
+    /// a `content_len` pointing into a real application-data record's zero
+    /// padding. The byte at that boundary is `0x00`, so the `type ||
+    /// padding` suffix proof passes, yet the record is classified
+    /// non-application-data and dropped from the transcript with no gap,
+    /// hiding server-sent bytes. The verifier must reject a zero inner
+    /// type.
+    #[test]
+    fn test_tls13_meta_rejects_zero_inner_type() {
+        let (key, iv) = traffic_keys(&rfc8448::hex_arr::<32>(rfc8448::C_AP));
+
+        // One genuine application-data record: 40 content bytes, 0x17 type, 5
+        // bytes of zero padding. Inner = content || 0x17 || 0x00*5 (len 46).
+        let content_len = 40usize;
+        let mut inner: Vec<u8> = (0..content_len as u8).collect();
+        inner.push(0x17);
+        inner.resize(content_len + 1 + 5, 0u8);
+        let body = super::super::super::tls13_crypto::seal_record_inner(&key, &iv, 0, &inner);
+        let wire = rfc8448::record(0x17, &body);
+        let records = parse_raw_records(&wire).unwrap();
+
+        // Honest metadata frames it as application_data at the true boundary.
+        let honest = [Tls13RecordMeta {
+            typ: 0x17,
+            content_len: content_len as u16,
+        }];
+        let framed = parse_records_tls13(&records, Tls13Framing::Meta(&honest), 0).unwrap();
+        assert_eq!(framed[0].typ, ContentType::ApplicationData);
+
+        // Attack: typ = 0x00, content_len one byte past the real 0x17 marker
+        // (into the zero padding). 41 <= inner_len - 1, so the existing
+        // upper-bound check does not catch it.
+        let attack = [Tls13RecordMeta {
+            typ: 0x00,
+            content_len: (content_len + 1) as u16,
+        }];
+        assert!(
+            parse_records_tls13(&records, Tls13Framing::Meta(&attack), 0).is_err(),
+            "verifier must reject inner type 0x00 (record-hiding attack)"
+        );
+    }
+
+    /// The resumable (O(total)) `handshake_flight_complete` must return the
+    /// same result as a from-scratch scan at every prefix of an
+    /// incrementally-grown flight — the cursor changes complexity, not
+    /// behavior.
+    #[test]
+    fn handshake_flight_complete_resumable_matches_full_scan() {
+        fn msg(typ: u8, body_len: usize) -> Vec<u8> {
+            let mut m = vec![typ];
+            m.extend_from_slice(&(body_len as u32).to_be_bytes()[1..]); // 3-byte length
+            m.resize(4 + body_len, 0u8);
+            m
+        }
+        let fin = HandshakeType::Finished.get_u8();
+        let mut flight = Vec::new();
+        flight.extend(msg(0x0b, 30)); // Certificate
+        flight.extend(msg(0x0f, 20)); // CertificateVerify
+        flight.extend(msg(fin, 12)); // Finished
+
+        // Feed byte by byte; the persistent cursor must agree with a fresh scan
+        // at every prefix.
+        let mut cursor = 0usize;
+        for end in 0..=flight.len() {
+            let prefix = &flight[..end];
+            let mut fresh = 0usize;
+            assert_eq!(
+                handshake_flight_complete(prefix, &mut cursor),
+                handshake_flight_complete(prefix, &mut fresh),
+                "resumable scan diverges from full scan at prefix len {end}"
+            );
+        }
+        // Only true once Finished is fully present.
+        assert!(handshake_flight_complete(&flight, &mut cursor));
+        assert!(!handshake_flight_complete(
+            &flight[..flight.len() - 1],
+            &mut 0
+        ));
+    }
+}

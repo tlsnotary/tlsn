@@ -58,3 +58,31 @@ fn construct_all_types() {
         println!("m' = {m:?}");
     }
 }
+
+#[test]
+fn opaque_message_read_rejects_malformed_records() {
+    let malformed: &[&[u8]] = &[
+        // Truncated header.
+        b"\x16\x03",
+        // Header length exceeds available body.
+        b"\x17\x03\x03\x00\x05\x01",
+        // Unknown content type.
+        b"\xff\x03\x03\x00\x01\x00",
+        // Zero-length non-application-data record.
+        b"\x16\x03\x03\x00\x00",
+        // Invalid major protocol version.
+        b"\x17\x04\x00\x00\x01\x00",
+        // Oversized record length (>= MAX_PAYLOAD).
+        b"\x17\x03\x03\x48\x00",
+    ];
+
+    for bytes in malformed {
+        let mut reader = Reader::init(bytes);
+        assert!(OpaqueMessage::read(&mut reader).is_err());
+    }
+
+    // A zero-length application_data record is legal (TLS 1.3 permits empty
+    // inner plaintext/bodies at the framing layer).
+    let mut reader = Reader::init(b"\x17\x03\x03\x00\x00");
+    assert!(OpaqueMessage::read(&mut reader).is_ok());
+}

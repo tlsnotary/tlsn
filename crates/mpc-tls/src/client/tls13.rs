@@ -15,8 +15,8 @@ use tls_core::{
         base::{Payload, PayloadU8},
         ccs::ChangeCipherSpecPayload,
         enums::{
-            AlertDescription, ContentType, ExtensionType, HandshakeType, KeyUpdateRequest,
-            ProtocolVersion, SignatureScheme,
+            AlertDescription, CipherSuite, ContentType, ExtensionType, HandshakeType,
+            KeyUpdateRequest, ProtocolVersion, SignatureScheme,
         },
         handshake::{
             CertificateEntry, CertificatePayloadTLS13, DigitallySignedStruct, EncryptedExtensions,
@@ -26,9 +26,11 @@ use tls_core::{
         message::{Message, MessagePayload},
     },
 };
+use tlsn_core::connection::SignatureScheme13;
 use tracing::{debug, trace, warn};
 
 use crate::client::sign::{CertifiedKey, Signer};
+use crate::leader::HandshakeData13;
 use async_trait::async_trait;
 use std::sync::Arc;
 
@@ -48,15 +50,6 @@ static DISALLOWED_TLS13_EXTS: &[ExtensionType] = &[
     ExtensionType::ExtendedMasterSecret,
 ];
 
-/// The MPC backend only supports the TLS 1.2 key schedule. The TLS 1.3
-/// message handling in this module is retained for future use, with the
-/// key-schedule operations stubbed out by this error.
-fn unsupported() -> Result<(), Error> {
-    Err(Error::General(
-        "TLS 1.3 is not supported by the MPC backend".to_string(),
-    ))
-}
-
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn handle_server_hello(
     config: Arc<ClientConfig>,
@@ -65,7 +58,7 @@ pub(super) async fn handle_server_hello(
     server_name: ServerName,
     transcript: HandshakeHash,
     hello: ClientHelloDetails,
-    our_key_share: PublicKey,
+    offered_key_shares: Vec<PublicKey>,
     mut sent_tls13_fake_ccs: bool,
 ) -> hs::NextStateOrError {
     validate_server_hello(cx, server_hello).await?;
@@ -79,7 +72,10 @@ pub(super) async fn handle_server_hello(
         }
     };
 
-    if our_key_share.group != their_key_share.group {
+    if !offered_key_shares
+        .iter()
+        .any(|share| share.group == their_key_share.group)
+    {
         return Err(cx.illegal_param("wrong group for key share").await?);
     }
 
@@ -87,11 +83,39 @@ pub(super) async fn handle_server_hello(
     // the two halves will have different record layer protections.  Disallow this.
     cx.check_aligned_handshake().await?;
 
-    // Switching to the TLS 1.3 handshake keys is not supported by the MPC
-    // backend.
-    unsupported()?;
+    // The MPC backend supports a single TLS 1.3 suite: SHA-256 with
+    // AES-128-GCM, matching `KeySchedule13`.
+    if server_hello.cipher_suite != CipherSuite::TLS13_AES_128_GCM_SHA256 {
+        cx.send_fatal_alert(AlertDescription::HandshakeFailure)
+            .await?;
+        return Err(Error::PeerIncompatibleError(
+            "only TLS13_AES_128_GCM_SHA256 is supported by the MPC backend".to_string(),
+        ));
+    }
+
+    let sh_hash: [u8; 32] = transcript
+        .get_current_hash()
+        .as_ref()
+        .try_into()
+        .expect("TLS 1.3 SHA-256 transcript hash is 32 bytes");
+
+    // Derive the handshake traffic secrets jointly and reveal them to the
+    // prover, which finishes the handshake locally.
+    cx.backend
+        .prepare_handshake_keys(
+            HandshakeData13 {
+                server_random: server_hello.random,
+                server_key: their_key_share.clone().into(),
+            },
+            sh_hash,
+        )
+        .await?;
 
     emit_fake_ccs(&mut sent_tls13_fake_ccs, cx).await?;
+
+    // Handshake-epoch record protection applies in both directions from here.
+    cx.start_decrypting();
+    cx.start_encrypting();
 
     Ok(Box::new(ExpectEncryptedExtensions {
         config,
@@ -119,6 +143,10 @@ async fn validate_server_hello(
     Ok(())
 }
 
+/// Emits the TLS 1.3 compatibility ChangeCipherSpec at most once.
+///
+/// TLS 1.3 does not use CCS, but middleboxes expect it; the record is not
+/// encrypted and does not affect the handshake state.
 pub(super) async fn emit_fake_ccs(
     sent_tls13_fake_ccs: &mut bool,
     common: &mut CommonState,
@@ -442,6 +470,25 @@ impl State for ExpectCertificateVerify {
             Err(e) => return Err(hs::send_cert_error_alert(cx, Error::CoreError(e)).await?),
         };
 
+        // Record the certificate binding for the transcript: the hash covers
+        // ClientHello..Certificate, which is what the server signs.
+        let sig_scheme = match cert_verify.scheme {
+            SignatureScheme::ECDSA_NISTP256_SHA256 => SignatureScheme13::EcdsaSecp256r1Sha256,
+            SignatureScheme::ECDSA_NISTP384_SHA384 => SignatureScheme13::EcdsaSecp384r1Sha384,
+            SignatureScheme::RSA_PSS_SHA256 => SignatureScheme13::RsaPssRsaeSha256,
+            other => {
+                return Err(cx
+                    .illegal_param(&format!(
+                        "unsupported CertificateVerify signature scheme: {other:?}"
+                    ))
+                    .await?);
+            }
+        };
+        let mut cv_transcript_hash = [0u8; 32];
+        cv_transcript_hash.copy_from_slice(handshake_hash.as_ref());
+        cx.backend
+            .set_tls13_cert_binding(cv_transcript_hash, sig_scheme);
+
         self.transcript.add_message(&m);
 
         Ok(Box::new(ExpectFinished {
@@ -561,6 +608,14 @@ impl State for ExpectFinished {
 
         st.transcript.add_message(&m);
 
+        // The application-epoch keys are available once the server Finished is
+        // in the transcript, so complete the server handshake before sending
+        // the client's authentication messages.
+        let h3 = st.transcript.get_current_hash();
+        cx.backend
+            .finish_server_handshake(h3.as_ref().to_vec())
+            .await?;
+
         /* Send our authentication/finished messages.  These are still encrypted
          * with our handshake keys. */
         if let Some(client_auth) = st.client_auth {
@@ -592,10 +647,7 @@ impl State for ExpectFinished {
         /* Now move to our application traffic keys. */
         cx.check_aligned_handshake().await?;
 
-        // Switching to the application traffic keys is not supported by the
-        // MPC backend.
-        unsupported()?;
-
+        /* Now move to our application traffic keys. */
         cx.start_traffic().await?;
 
         let st = ExpectTraffic {

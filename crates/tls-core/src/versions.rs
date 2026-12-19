@@ -73,3 +73,25 @@ impl EnabledVersions {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn enabled_versions_selects_requested_versions() {
+        let default = EnabledVersions::new(DEFAULT_VERSIONS);
+        #[cfg(feature = "tls12")]
+        assert!(default.contains(ProtocolVersion::TLSv1_2));
+        assert!(!default.contains(ProtocolVersion::TLSv1_3));
+        assert!(!default.contains(ProtocolVersion::TLSv1_0));
+
+        let tls13 = EnabledVersions::new(&[&TLS13]);
+        assert!(tls13.contains(ProtocolVersion::TLSv1_3));
+        assert!(!tls13.contains(ProtocolVersion::TLSv1_2));
+
+        let both = EnabledVersions::new(&[&TLS13, &TLS12]);
+        assert!(both.contains(ProtocolVersion::TLSv1_3));
+        assert!(both.contains(ProtocolVersion::TLSv1_2));
+    }
+}

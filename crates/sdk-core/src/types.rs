@@ -140,9 +140,10 @@ pub struct HttpResponse {
 }
 
 /// TLS version.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum TlsVersion {
     /// TLS 1.2.
+    #[default]
     V1_2,
     /// TLS 1.3.
     V1_3,
@@ -153,6 +154,15 @@ impl From<tlsn::connection::TlsVersion> for TlsVersion {
         match value {
             tlsn::connection::TlsVersion::V1_2 => Self::V1_2,
             tlsn::connection::TlsVersion::V1_3 => Self::V1_3,
+        }
+    }
+}
+
+impl From<TlsVersion> for tlsn::connection::TlsVersion {
+    fn from(value: TlsVersion) -> Self {
+        match value {
+            TlsVersion::V1_2 => Self::V1_2,
+            TlsVersion::V1_3 => Self::V1_3,
         }
     }
 }
@@ -280,6 +290,8 @@ pub struct Reveal {
     /// Ranges of received data to reveal.
     pub recv: Vec<Range<usize>>,
     /// Whether to reveal the server identity.
+    ///
+    /// Enabled by default. Hidden server identity is not supported for TLS 1.3.
     pub server_identity: bool,
 }
 
@@ -289,7 +301,7 @@ impl Reveal {
         Self {
             sent: Vec::new(),
             recv: Vec::new(),
-            server_identity: false,
+            server_identity: true,
         }
     }
 
@@ -306,6 +318,8 @@ impl Reveal {
     }
 
     /// Sets whether to reveal the server identity.
+    ///
+    /// Setting this to `false` is only supported for TLS 1.2.
     pub fn server_identity(mut self, reveal: bool) -> Self {
         self.server_identity = reveal;
         self
@@ -472,4 +486,81 @@ pub struct VerifierOutput {
     pub connection_info: ConnectionInfo,
     /// Partial transcript (if revealed).
     pub transcript: Option<PartialTranscript>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use http_body_util::BodyExt;
+
+    #[test]
+    fn tls_version_defaults_and_converts_both_ways() {
+        assert_eq!(TlsVersion::default(), TlsVersion::V1_2);
+
+        for (sdk, tlsn) in [
+            (TlsVersion::V1_2, tlsn::connection::TlsVersion::V1_2),
+            (TlsVersion::V1_3, tlsn::connection::TlsVersion::V1_3),
+        ] {
+            assert_eq!(tlsn::connection::TlsVersion::from(sdk), tlsn);
+            assert_eq!(TlsVersion::from(tlsn), sdk);
+        }
+    }
+
+    #[test]
+    fn connection_info_conversion_preserves_version_and_lengths() {
+        let info: ConnectionInfo = tlsn::connection::ConnectionInfo {
+            time: 1234,
+            version: tlsn::connection::TlsVersion::V1_3,
+            transcript_length: tlsn::connection::TranscriptLength {
+                sent: 11,
+                received: 22,
+            },
+        }
+        .into();
+
+        assert_eq!(info.time, 1234);
+        assert_eq!(info.version, TlsVersion::V1_3);
+        assert_eq!(info.transcript_length.sent, 11);
+        assert_eq!(info.transcript_length.recv, 22);
+    }
+
+    #[tokio::test]
+    async fn http_request_converts_headers_and_raw_body() {
+        let req = HttpRequest::post("http://example.com/path")
+            .header("x-test", b"value".to_vec())
+            .body(Body::Raw(b"raw-bytes".to_vec()));
+
+        let req: hyper::Request<Full<Bytes>> = req.try_into().unwrap();
+        assert_eq!(req.method(), hyper::Method::POST);
+        assert_eq!(req.uri().to_string(), "http://example.com/path");
+        assert_eq!(req.headers()["x-test"], "value");
+        let body = req.into_body().collect().await.unwrap().to_bytes();
+        assert_eq!(&body[..], b"raw-bytes");
+    }
+
+    #[tokio::test]
+    async fn http_request_json_string_body_is_not_quoted() {
+        let req = HttpRequest::post("http://example.com")
+            .json("plain string")
+            .unwrap();
+        let req: hyper::Request<Full<Bytes>> = req.try_into().unwrap();
+        let body = req.into_body().collect().await.unwrap().to_bytes();
+        assert_eq!(&body[..], b"plain string");
+
+        let req = HttpRequest::post("http://example.com")
+            .json(serde_json::json!({"a": 1}))
+            .unwrap();
+        let req: hyper::Request<Full<Bytes>> = req.try_into().unwrap();
+        let body = req.into_body().collect().await.unwrap().to_bytes();
+        assert_eq!(&body[..], br#"{"a":1}"#);
+    }
+
+    #[tokio::test]
+    async fn http_request_without_body_is_empty() {
+        let req = HttpRequest::get("http://example.com");
+        let req: hyper::Request<Full<Bytes>> = req.try_into().unwrap();
+        assert_eq!(req.method(), hyper::Method::GET);
+        let body = req.into_body().collect().await.unwrap().to_bytes();
+        assert!(body.is_empty());
+    }
 }

@@ -8,7 +8,7 @@ version = "0.0.0"
 workspace = true
 
 [dependencies]
-tlsn = { workspace = true }
+tlsn = { workspace = true, features = ["mozilla-certs"] }
 tlsn-formats = { workspace = true }
 tls-server-fixture = { workspace = true }
 tlsn-server-fixture = { workspace = true }

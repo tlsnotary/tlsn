@@ -18,6 +18,8 @@ pub struct ProveConfig {
 
 impl ProveConfig {
     /// Creates a new builder.
+    ///
+    /// Server identity disclosure is enabled by default.
     pub fn builder(transcript: &Transcript) -> ProveConfigBuilder<'_> {
         ProveConfigBuilder::new(transcript)
     }
@@ -25,6 +27,13 @@ impl ProveConfig {
     /// Returns `true` if the server identity is to be proven.
     pub fn server_identity(&self) -> bool {
         self.server_identity
+    }
+
+    /// Returns whether the server identity is requested to be hidden.
+    ///
+    /// Hidden server identity is not supported for TLS 1.3.
+    pub fn hide_server_identity(&self) -> bool {
+        !self.server_identity
     }
 
     /// Returns the sent and received ranges of the transcript to be revealed,
@@ -62,10 +71,14 @@ pub struct ProveConfigBuilder<'a> {
 
 impl<'a> ProveConfigBuilder<'a> {
     /// Creates a new builder.
+    ///
+    /// Server identity disclosure is enabled by default. Call
+    /// [`hide_server_identity`](Self::hide_server_identity) to explicitly
+    /// omit it (TLS 1.2 only; rejected for TLS 1.3).
     pub fn new(transcript: &'a Transcript) -> Self {
         Self {
             transcript,
-            server_identity: false,
+            server_identity: true,
             reveal: None,
             transcript_commit: None,
         }
@@ -74,6 +87,15 @@ impl<'a> ProveConfigBuilder<'a> {
     /// Proves the server identity.
     pub fn server_identity(&mut self) -> &mut Self {
         self.server_identity = true;
+        self
+    }
+
+    /// Hides the server identity.
+    ///
+    /// This is only supported for TLS 1.2. A TLS 1.3 proof request with a
+    /// hidden server identity is rejected.
+    pub fn hide_server_identity(&mut self) -> &mut Self {
+        self.server_identity = false;
         self
     }
 
@@ -195,4 +217,28 @@ enum ErrorRepr {
         actual: usize,
         len: usize,
     },
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::transcript::Transcript;
+
+    #[test]
+    fn server_identity_is_enabled_by_default() {
+        let transcript = Transcript::new(b"", b"");
+        let config = ProveConfig::builder(&transcript).build().unwrap();
+        assert!(config.server_identity());
+        assert!(!config.hide_server_identity());
+    }
+
+    #[test]
+    fn server_identity_can_be_explicitly_hidden() {
+        let transcript = Transcript::new(b"", b"");
+        let mut builder = ProveConfig::builder(&transcript);
+        builder.hide_server_identity();
+        let config = builder.build().unwrap();
+        assert!(!config.server_identity());
+        assert!(config.hide_server_identity());
+    }
 }

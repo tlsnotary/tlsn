@@ -3,7 +3,6 @@
 use std::marker::PhantomData;
 
 use futures_plex::DuplexStream;
-use mpc_tls::SessionKeys;
 use mpz_common::Context;
 use tlsn_core::{
     connection::ServerName,
@@ -13,6 +12,7 @@ use tlsn_core::{
 use crate::{
     Error, TlsOutput,
     deps::{ProverDeps, ProverZk},
+    keys::TlsKeys,
     prover::{ProverControl, client::TlsClient, close::CloseState},
 };
 
@@ -87,7 +87,7 @@ opaque_debug::implement!(Connected<S>);
 pub struct Committed {
     pub(crate) vm: ProverZk,
     pub(crate) server_name: ServerName,
-    pub(crate) keys: SessionKeys,
+    pub(crate) keys: TlsKeys,
     pub(crate) tls_transcript: TlsTranscript,
     pub(crate) transcript: Transcript,
 }

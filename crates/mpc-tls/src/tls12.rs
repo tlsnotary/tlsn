@@ -1,3 +1,5 @@
+//! TLS 1.2 helpers shared by the MPC-TLS roles.
+
 use hmac_sha256::{Prf, PrfOutput};
 use key_exchange::{KeyExchange, PublicKey as KePublicKey};
 use mpz_common::Context;
@@ -14,59 +16,56 @@ use tls_core::msgs::{
 };
 use tlsn_core::transcript::{ContentType, Record, TlsTranscript};
 
-use crate::{Config, MpcTlsError, SessionKeys, record_layer::RecordLayer};
+use crate::{Config, MpcTlsError, SessionKeysVersion, record_layer::RecordLayer};
 
-/// Length of the explicit nonce prefixing every AES-GCM record.
-const EXPLICIT_NONCE_LEN: usize = 8;
-/// Length of an AES-GCM authentication tag.
-const TAG_LEN: usize = 16;
-
-/// Split an opaque message into its constituent parts.
-///
-/// Returns the explicit nonce, ciphertext, and tag, respectively.
-#[allow(clippy::type_complexity)]
-pub(crate) fn opaque_into_parts(
-    mut msg: Vec<u8>,
-) -> Result<(Vec<u8>, Vec<u8>, Vec<u8>), MpcTlsError> {
-    if msg.len() < EXPLICIT_NONCE_LEN + TAG_LEN {
-        return Err(MpcTlsError::record_layer("ciphertext record is too short"));
-    }
-
-    let tag = msg.split_off(msg.len() - TAG_LEN);
-    let ciphertext = msg.split_off(EXPLICIT_NONCE_LEN);
-    let explicit_nonce = msg;
-
-    Ok((explicit_nonce, ciphertext, tag))
+/// TLS session keys.
+#[derive(Debug, Clone)]
+pub struct SessionKeys {
+    /// Client write key.
+    pub client_write_key: Array<U8, 16>,
+    /// Client write IV.
+    pub client_write_iv: Array<U8, 4>,
+    /// Server write key.
+    pub server_write_key: Array<U8, 16>,
+    /// Server write IV.
+    pub server_write_iv: Array<U8, 4>,
+    /// Server write MAC key.
+    pub server_write_mac_key: Array<U8, 16>,
 }
 
-/// Allocates the MPC resources for a connection: the key exchange, the PRF
+/// Allocates the MPC resources for a connection: the key exchange, the PRFs
 /// and the record layer.
 ///
-/// Returns the session keys and the decode futures for the client and server
-/// Finished verify data.
+/// Both the TLS 1.2 PRF and the TLS 1.3 key schedule are allocated up front;
+/// only the negotiated one is driven after the handshake version is known,
+/// matching the proxy-mode finalize flow.
+///
+/// Returns the TLS 1.2 session keys, the TLS 1.3 schedule output and the
+/// decode futures for the client and server Finished verify data.
 #[allow(clippy::type_complexity)]
-pub(crate) fn alloc_session(
+pub(crate) fn alloc_session12(
     vm: &mut (dyn Vm<Binary> + Send + Sync),
     config: &Config,
-    ke: &mut dyn KeyExchange<Key = KePublicKey>,
+    ke: &mut (dyn KeyExchange<Key = KePublicKey> + Send + Sync),
     prf: &mut Prf,
     record_layer: &mut RecordLayer,
 ) -> Result<
     (
-        SessionKeys,
+        SessionKeysVersion,
         DecodeFutureTyped<BitVec, [u8; 12]>,
         DecodeFutureTyped<BitVec, [u8; 12]>,
         Array<U8, 64>,
     ),
     MpcTlsError,
 > {
-    // The key exchange MPC resources do not depend on the VM, so allocate them
-    // for every configured curve here rather than in the online phase.
     ke.alloc_mpc()?;
-
     let pms_out: Array<U8, 64> = vm.alloc_output().map_err(MpcTlsError::alloc)?;
     let PrfOutput { keys, cf_vd, sf_vd } = prf.alloc_pms(&mut *vm, pms_out)?;
-    record_layer.set_keys(
+
+    // The record layer's AEAD state (key schedule, GHASH key and keystream) is
+    // built here, before the handshake reveals the negotiated version, so the
+    // expected version must be configured up front.
+    record_layer.set_keys12(
         keys.client_write_key,
         keys.client_iv,
         keys.server_write_key,
@@ -85,13 +84,13 @@ pub(crate) fn alloc_session(
         config.max_recv,
     )?;
 
-    let keys = SessionKeys {
+    let keys = SessionKeysVersion::V1_2(SessionKeys {
         client_write_key: keys.client_write_key,
         client_write_iv: keys.client_iv,
         server_write_key: keys.server_write_key,
         server_write_iv: keys.server_iv,
         server_write_mac_key,
-    };
+    });
 
     Ok((keys, cf_vd, sf_vd, pms_out))
 }
@@ -175,35 +174,9 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_opaque_into_parts() {
-        let msg = (0u8..32).collect::<Vec<_>>();
-        let (nonce, ciphertext, tag) = opaque_into_parts(msg).unwrap();
-        assert_eq!(nonce, (0..8).collect::<Vec<_>>());
-        assert_eq!(ciphertext, (8..16).collect::<Vec<_>>());
-        assert_eq!(tag, (16..32).collect::<Vec<_>>());
-    }
-
-    #[test]
-    fn test_opaque_into_parts_rejects_short_record() {
-        // A record shorter than nonce + tag must error, not panic.
-        for len in 0..24 {
-            assert!(opaque_into_parts(vec![0; len]).is_err());
-        }
-        // An empty ciphertext is the acceptance boundary.
-        assert!(opaque_into_parts(vec![0; 24]).is_ok());
-    }
-
-    #[test]
     fn test_check_close_notify() {
         fn record(typ: ContentType, plaintext: Option<Vec<u8>>) -> Record {
-            Record {
-                seq: 0,
-                typ,
-                plaintext,
-                explicit_nonce: Vec::new(),
-                ciphertext: Vec::new(),
-                tag: None,
-            }
+            Record::tls12(0, typ, plaintext, Vec::new(), Vec::new(), None)
         }
 
         let close_notify = AlertMessagePayload {

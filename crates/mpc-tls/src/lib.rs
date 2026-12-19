@@ -12,20 +12,20 @@ pub(crate) mod follower;
 pub(crate) mod leader;
 mod msg;
 mod record_layer;
-pub(crate) mod utils;
+mod tls12;
+mod tls13;
 
 pub use config::{Config, ConfigBuilder, ConfigBuilderError};
 pub use error::MpcTlsError;
 pub use follower::MpcTlsFollower;
 pub use key_exchange::Curve;
 pub use leader::MpcTlsLeader;
+pub use tls12::SessionKeys;
+pub use tls13::{HandshakeTrafficSecrets, SessionKeys13};
 
 use std::sync::Arc;
 
-use mpz_memory_core::{
-    Array,
-    binary::{Binary, U8},
-};
+use mpz_memory_core::binary::Binary;
 use mpz_vm_core::Vm as VmTrait;
 
 use tokio::sync::Mutex;
@@ -39,17 +39,32 @@ pub(crate) enum Role {
     Follower,
 }
 
-/// TLS session keys.
+/// Versioned TLS session keys returned by allocation.
+///
+/// Which version is produced depends on the expected version configured up
+/// front, because the record layer's protection mode is fixed at allocation.
 #[derive(Debug, Clone)]
-pub struct SessionKeys {
-    /// Client write key.
-    pub client_write_key: Array<U8, 16>,
-    /// Client write IV.
-    pub client_write_iv: Array<U8, 4>,
-    /// Server write key.
-    pub server_write_key: Array<U8, 16>,
-    /// Server write IV.
-    pub server_write_iv: Array<U8, 4>,
-    /// Server write MAC key.
-    pub server_write_mac_key: Array<U8, 16>,
+pub enum SessionKeysVersion {
+    /// TLS 1.2 session keys.
+    V1_2(SessionKeys),
+    /// TLS 1.3 application-epoch session keys.
+    V1_3(SessionKeys13),
+}
+
+impl SessionKeysVersion {
+    /// Returns the TLS 1.2 keys, if any.
+    pub fn as_v1_2(&self) -> Option<&SessionKeys> {
+        match self {
+            Self::V1_2(keys) => Some(keys),
+            Self::V1_3(_) => None,
+        }
+    }
+
+    /// Returns the TLS 1.3 keys, if any.
+    pub fn as_v1_3(&self) -> Option<&SessionKeys13> {
+        match self {
+            Self::V1_2(_) => None,
+            Self::V1_3(keys) => Some(keys),
+        }
+    }
 }

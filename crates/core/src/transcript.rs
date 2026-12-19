@@ -21,6 +21,7 @@
 mod commit;
 pub mod hash;
 mod proof;
+pub mod record;
 #[cfg(test)]
 pub(crate) mod test;
 mod tls;
@@ -43,7 +44,14 @@ pub use commit::{
 pub use proof::{
     TranscriptProof, TranscriptProofBuilder, TranscriptProofBuilderError, TranscriptProofError,
 };
-pub use tls::{ContentType, Record, TlsTranscript, TlsTranscriptBuilder, TlsTranscriptError};
+pub use record::{Record, RecordBody};
+pub use tls::{
+    ContentType, Tls13Metadata, Tls13RecordMeta, TlsTranscript, TlsTranscriptBuilder,
+    TlsTranscriptError, decrypt_record, decrypt_record_inner, finished_key,
+    peek_tls_version_and_sh_hash, seal_record_inner, traffic_keys, verify_data,
+};
+#[cfg(any(test, feature = "fixtures"))]
+pub(crate) use tls::{Tls12Transcript, TlsTranscriptBody};
 
 /// A transcript contains the plaintext of all application data communicated
 /// between the Prover and the Server.

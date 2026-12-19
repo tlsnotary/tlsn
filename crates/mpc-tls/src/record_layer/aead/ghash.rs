@@ -17,9 +17,12 @@ use crate::record_layer::aead::AeadError;
 
 /// Maximum exponent used in GHASH.
 ///
-/// A maximum-size TLS record needs 1024 ciphertext blocks plus one AAD block
-/// and one length block, so no single record can need more powers than this.
-pub(crate) const MAX_POWER: usize = 1026;
+/// A maximum-size TLS 1.2 record needs 1024 ciphertext blocks plus one AAD
+/// block and one length block, for 1026 powers. TLS 1.3 appends an inner
+/// content type byte, so a full 16 KiB record has 16385 ciphertext bytes:
+/// `ceil(16385 / 16) = 1025` ciphertext blocks plus the AAD and length blocks
+/// needs 1027 powers. Keep the bound even for the odd-power conversion pairs.
+pub(crate) const MAX_POWER: usize = 1028;
 
 /// Highest exponent a GHASH input of `len` bytes can need.
 ///
@@ -446,7 +449,7 @@ mod tests {
             .collect();
         let odd: Vec<_> = all.iter().skip(2).step_by(2).cloned().collect();
 
-        for max_power in [2, 4, 56, 1026] {
+        for max_power in [2, 4, 56, MAX_POWER] {
             let bounded = compute_shares(key, &odd[..(max_power / 2) - 1], max_power);
             assert_eq!(bounded.len(), max_power);
             assert_eq!(bounded, all[..max_power]);
@@ -462,6 +465,8 @@ mod tests {
         assert_eq!(powers_for_len(33), 6);
         assert_eq!(powers_for_len(855), 56);
         assert_eq!(powers_for_len(16 * 1024), 1026);
+        // TLS 1.3 adds the inner content type byte to a full-size record.
+        assert_eq!(powers_for_len(16 * 1024 + 1), 1028);
         assert_eq!(powers_for_len(usize::MAX / 2), MAX_POWER);
         for len in [0, 1, 15, 16, 17, 64, 855, 4096] {
             assert!(powers_for_len(len) >= len.div_ceil(16) + 2);

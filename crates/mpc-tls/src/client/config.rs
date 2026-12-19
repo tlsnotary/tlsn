@@ -16,9 +16,10 @@ use tls_core::{
         enums::{CipherSuite, ProtocolVersion, SignatureScheme},
         message::Message,
     },
-    suites::{DEFAULT_CIPHER_SUITES, SupportedCipherSuite},
+    suites::{self, DEFAULT_CIPHER_SUITES, SupportedCipherSuite},
     versions,
 };
+use tlsn_core::connection::TlsVersion;
 
 /// A trait for the ability to choose a certificate chain and
 /// private key for the purposes of client authentication.
@@ -139,6 +140,24 @@ impl ClientConfig {
         }
     }
 
+    /// Restricts the offered protocol versions to a single version.
+    ///
+    /// The MPC record layer is configured for one protection mode at
+    /// allocation, so the client must offer exactly the expected version.
+    pub fn restrict_to_version(&mut self, tls_version: TlsVersion) {
+        match tls_version {
+            TlsVersion::V1_2 => {
+                self.versions = versions::EnabledVersions::new(&[&versions::TLS12]);
+            }
+            TlsVersion::V1_3 => {
+                self.versions = versions::EnabledVersions::new(&[&versions::TLS13]);
+                // Only the AES-128-GCM-SHA256 key schedule is implemented for
+                // the MPC handshake epoch.
+                self.cipher_suites = vec![suites::TLS13_AES_128_GCM_SHA256];
+            }
+        }
+    }
+
     /// We support a given TLS version if it's quoted in the configured
     /// versions *and* at least one ciphersuite for this version is
     /// also configured.
@@ -187,7 +206,8 @@ impl ClientConnection {
         backend: MpcTlsLeader,
         name: ServerName,
     ) -> Result<Self, Error> {
-        let common_state = CommonState::new(config.max_fragment_size, backend)?;
+        let expected_version = backend.tls_version();
+        let common_state = CommonState::new(config.max_fragment_size, backend, expected_version)?;
         let state = Box::new(Initialized {
             server_name: name,
             config,

@@ -1,7 +1,18 @@
+use std::time::Duration;
+
 use derive_builder::Builder;
 use hmac_sha256::NetworkMode;
 use key_exchange::Curve;
 use tls_core::msgs::enums::NamedGroup;
+use tlsn_core::connection::TlsVersion;
+
+/// Default time to wait for the TLS 1.3 server handshake flight after the first
+/// encrypted record arrives.
+///
+/// The prover must commit to the server flight before revealing secrets, but no
+/// record-boundary heuristic is reliable: the whole flight can arrive in one
+/// record. This timeout is the heuristic we use instead.
+const DEFAULT_HANDSHAKE_FLIGHT_TIMEOUT: Duration = Duration::from_millis(50);
 
 /// Number of TLS protocol bytes that will be sent.
 const PROTOCOL_DATA_SENT: usize = 32;
@@ -84,6 +95,17 @@ pub struct Config {
     /// Curves enabled for the key exchange.
     #[builder(setter(custom))]
     pub(crate) curves: Vec<Curve>,
+    /// TLS version the session is expected to negotiate.
+    ///
+    /// The record layer is configured for this version at allocation time,
+    /// before the handshake reveals the negotiated version, so the prover must
+    /// know in advance which version the server will select. Defaults to
+    /// TLS 1.2.
+    pub(crate) tls_version: TlsVersion,
+    /// How long to wait for the TLS 1.3 server handshake flight after the first
+    /// encrypted record arrives, before forcing the buffered flight to be
+    /// committed.
+    pub(crate) handshake_flight_timeout: Duration,
 }
 
 impl Config {
@@ -185,7 +207,10 @@ impl ConfigBuilder {
             .unwrap_or_else(|| PROTOCOL_RECORD_COUNT_RECV + default_record_count(max_recv_online));
 
         let prf = self.prf.unwrap_or(NetworkMode::Normal);
-
+        let tls_version = self.tls_version.unwrap_or(TlsVersion::V1_2);
+        let handshake_flight_timeout = self
+            .handshake_flight_timeout
+            .unwrap_or(DEFAULT_HANDSHAKE_FLIGHT_TIMEOUT);
         let curves = self.curves.clone().unwrap_or_else(|| vec![Curve::P256]);
 
         if curves.is_empty() {
@@ -203,6 +228,8 @@ impl ConfigBuilder {
             max_recv,
             prf,
             curves,
+            tls_version,
+            handshake_flight_timeout,
         })
     }
 }
@@ -213,9 +240,77 @@ mod tests {
 
     #[test]
     fn test_default_record_count() {
+        assert_eq!(default_record_count(0), 8);
+        assert_eq!(default_record_count(4096), 8);
+        assert_eq!(default_record_count(4097), 9);
         assert_eq!(default_record_count(1 << 15), 15);
     }
 
+    #[test]
+    fn test_build_rejects_max_recv_online_above_max_recv() {
+        let err = Config::builder()
+            .max_sent(0)
+            .max_recv_online(16)
+            .max_recv(8)
+            .build()
+            .unwrap_err();
+        assert!(
+            err.to_string()
+                .contains("max_recv_online must be less than or equal to max_recv")
+        );
+    }
+
+    #[test]
+    fn low_bandwidth_uses_reduced_prf() {
+        let config = Config::builder()
+            .max_sent(0)
+            .max_recv_online(0)
+            .max_recv(0)
+            .low_bandwidth()
+            .build()
+            .unwrap();
+        assert!(matches!(config.prf, NetworkMode::Reduced));
+    }
+
+    #[test]
+    fn handshake_flight_timeout_default_and_override() {
+        let config = Config::builder()
+            .max_sent(0)
+            .max_recv_online(0)
+            .max_recv(0)
+            .build()
+            .unwrap();
+        assert_eq!(config.handshake_flight_timeout, Duration::from_millis(50));
+
+        let config = Config::builder()
+            .max_sent(0)
+            .max_recv_online(0)
+            .max_recv(0)
+            .handshake_flight_timeout(Duration::from_millis(250))
+            .build()
+            .unwrap();
+        assert_eq!(config.handshake_flight_timeout, Duration::from_millis(250));
+    }
+
+    #[test]
+    fn tls_version_toggle() {
+        let config = Config::builder()
+            .max_sent(0)
+            .max_recv_online(0)
+            .max_recv(0)
+            .build()
+            .unwrap();
+        assert_eq!(config.tls_version, TlsVersion::V1_2);
+
+        let config = Config::builder()
+            .max_sent(0)
+            .max_recv_online(0)
+            .max_recv(0)
+            .tls_version(TlsVersion::V1_3)
+            .build()
+            .unwrap();
+        assert_eq!(config.tls_version, TlsVersion::V1_3);
+    }
     #[test]
     fn test_deap_mpc_cot_budget() {
         let config = |curve| {
@@ -230,18 +325,11 @@ mod tests {
                 .unwrap()
         };
 
-        // (2 GHASH keys + 3 sent + 5 received) * 16 bytes * 8 bits,
-        // plus two key-exchange shares of the curve's field size.
         assert_eq!(config(Curve::P256).deap_mpc_cot_budget(), 1792);
         assert_eq!(config(Curve::P384).deap_mpc_cot_budget(), 2048);
-
-        // Each key-exchange direction performs three share conversions,
-        // each consuming a full field element of RCOTs.
         assert_eq!(config(Curve::P256).key_exchange_cot_budget(), 768);
         assert_eq!(config(Curve::P384).key_exchange_cot_budget(), 1152);
 
-        // A key exchange is prepared for every enabled curve, so the budgets
-        // add up.
         let both = Config::builder()
             .max_sent(0)
             .max_recv_online(0)
@@ -288,6 +376,17 @@ mod tests {
             .build()
             .unwrap();
         assert_eq!(configured.curves, vec![Curve::P256, Curve::P384]);
+
+        let tls13_p384 = Config::builder()
+            .max_sent(0)
+            .max_recv_online(0)
+            .max_recv(0)
+            .tls_version(TlsVersion::V1_3)
+            .curves([Curve::P384])
+            .build()
+            .unwrap();
+        assert_eq!(tls13_p384.curves, vec![Curve::P384]);
+        assert_eq!(tls13_p384.tls_version, TlsVersion::V1_3);
 
         let err = Config::builder()
             .max_sent(0)

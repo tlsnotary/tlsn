@@ -20,6 +20,21 @@ use mpz_memory_core::{
 use mpz_vm_core::{Call, CallBuilder, CallError, Vm, prelude::*};
 use std::{collections::VecDeque, sync::Arc};
 
+/// The public component of a counter-mode nonce.
+///
+/// A [`NonceInput`] owns the VM references it needs and decides how they are
+/// assigned (and therefore their visibility). This keeps the visibility policy
+/// with the cipher implementation rather than with [`Keystream`]. The public
+/// component may be a single reference (e.g. `Array<U8, N>`) or a value
+/// decomposed into several parts.
+pub trait NonceInput: Copy {
+    /// Clear representation supplied by the caller to assign the nonce.
+    type Clear: Copy;
+
+    /// Assigns and commits the public nonce component.
+    fn assign(&self, vm: &mut dyn Vm<Binary>, nonce: Self::Clear) -> Result<(), CipherError>;
+}
+
 /// Provides computation of 2PC ciphers in counter and ECB mode.
 ///
 /// After setting `key` and `iv` allows to compute the keystream via
@@ -34,8 +49,8 @@ pub trait Cipher {
     type Key;
     /// Cipher IV.
     type Iv;
-    /// Cipher nonce.
-    type Nonce;
+    /// Public nonce component.
+    type NoncePublic: NonceInput;
     /// Cipher counter.
     type Counter;
     /// Cipher block.
@@ -65,7 +80,7 @@ pub trait Cipher {
     fn alloc_ctr_block(
         &mut self,
         vm: &mut dyn Vm<Binary>,
-    ) -> Result<CtrBlock<Self::Nonce, Self::Counter, Self::Block>, Self::Error>;
+    ) -> Result<CtrBlock<Self::NoncePublic, Self::Counter, Self::Block>, Self::Error>;
 
     /// Allocates a keystream in counter mode.
     ///
@@ -78,14 +93,14 @@ pub trait Cipher {
         &mut self,
         vm: &mut dyn Vm<Binary>,
         len: usize,
-    ) -> Result<Keystream<Self::Nonce, Self::Counter, Self::Block>, Self::Error>;
+    ) -> Result<Keystream<Self::NoncePublic, Self::Counter, Self::Block>, Self::Error>;
 }
 
 /// A block in counter mode.
 #[derive(Debug, Clone, Copy)]
 pub struct CtrBlock<N, C, O> {
-    /// Explicit nonce reference.
-    pub explicit_nonce: N,
+    /// Public nonce component.
+    pub nonce: N,
     /// Counter reference.
     pub counter: C,
     /// Output reference.
@@ -111,7 +126,7 @@ impl<N, C, O> Default for Keystream<N, C, O> {
 
 impl<N, C, O> Keystream<N, C, O>
 where
-    N: Repr<Binary> + StaticSize<Binary> + Copy,
+    N: NonceInput,
     C: Repr<Binary> + StaticSize<Binary> + Copy,
     O: Repr<Binary> + StaticSize<Binary> + Copy,
 {
@@ -210,23 +225,20 @@ where
     /// # Arguments
     ///
     /// * `vm` - Virtual machine.
-    /// * `explicit_nonce` - Explicit nonce.
+    /// * `nonce` - Public nonce component.
     /// * `ctr` - Counter function. The provided function will be called to
     ///   assign the counter values for each block.
     pub fn assign(
         &self,
         vm: &mut dyn Vm<Binary>,
-        explicit_nonce: N::Clear,
+        nonce: N::Clear,
         mut ctr: impl FnMut() -> C::Clear,
     ) -> Result<(), CipherError>
     where
-        N::Clear: Copy,
         C::Clear: Copy,
     {
         for block in &self.blocks {
-            vm.assign(block.explicit_nonce, explicit_nonce)
-                .map_err(CipherError::new)?;
-            vm.commit(block.explicit_nonce).map_err(CipherError::new)?;
+            block.nonce.assign(vm, nonce)?;
             vm.assign(block.counter, ctr()).map_err(CipherError::new)?;
             vm.commit(block.counter).map_err(CipherError::new)?;
         }
@@ -295,5 +307,76 @@ impl CipherError {
 impl From<CallError> for CipherError {
     fn from(value: CallError) -> Self {
         Self::new(value)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use mpz_ideal_vm::IdealVm;
+    use mpz_memory_core::binary::U8;
+
+    #[derive(Debug, Clone, Copy)]
+    struct DummyNonce;
+
+    impl NonceInput for DummyNonce {
+        type Clear = ();
+
+        fn assign(&self, _vm: &mut dyn Vm<Binary>, _nonce: ()) -> Result<(), CipherError> {
+            Ok(())
+        }
+    }
+
+    type TestKeystream = Keystream<DummyNonce, Array<U8, 4>, Array<U8, 16>>;
+
+    fn one_block_keystream(vm: &mut IdealVm) -> TestKeystream {
+        let counter: Array<U8, 4> = vm.alloc().unwrap();
+        let output: Array<U8, 16> = vm.alloc().unwrap();
+        TestKeystream::new(&[CtrBlock {
+            nonce: DummyNonce,
+            counter,
+            output,
+        }])
+    }
+
+    #[test]
+    fn keystream_consume_and_to_vector_validate_lengths() {
+        let mut vm = IdealVm::new();
+        let mut ks = one_block_keystream(&mut vm);
+
+        // One block can satisfy up to 16 bytes, not 32.
+        assert!(ks.consume(32).is_err());
+        assert!(ks.consume(16).is_ok());
+
+        let ks = one_block_keystream(&mut vm);
+        let err = ks.to_vector(&mut vm, 0).unwrap_err();
+        assert!(err.to_string().contains("length must be greater than 0"));
+
+        let err = ks.to_vector(&mut vm, 32).unwrap_err();
+        assert!(
+            err.to_string()
+                .contains("length does not match keystream length")
+        );
+
+        let empty = TestKeystream::default();
+        let err = empty.to_vector(&mut vm, 16).unwrap_err();
+        assert!(err.to_string().contains("no keystream material available"));
+    }
+
+    #[test]
+    fn keystream_apply_validates_input_and_empty_material() {
+        let mut vm = IdealVm::new();
+        let ks = one_block_keystream(&mut vm);
+        let short: Vector<U8> = vm.alloc_vec(8).unwrap();
+        let err = ks.apply(&mut vm, short).unwrap_err();
+        assert!(
+            err.to_string()
+                .contains("input length must match keystream length")
+        );
+
+        let empty = TestKeystream::default();
+        let zero: Vector<U8> = vm.alloc_vec(0).unwrap();
+        let err = empty.apply(&mut vm, zero).unwrap_err();
+        assert!(err.to_string().contains("no keystream material available"));
     }
 }

@@ -86,6 +86,8 @@ where
 mod tests {
     use super::*;
     use crate::prover::ProverConfig;
+    use crate::types::TlsVersion;
+    use crate::verifier::VerifierConfig;
     use wasm_bindgen::JsCast;
     use wasm_bindgen_test::{wasm_bindgen_test, wasm_bindgen_test_configure};
 
@@ -188,6 +190,75 @@ mod tests {
         let err = from_wasm_strict::<ProverConfig>(value).unwrap_err();
         assert!(
             err.to_string().contains("max_num_streams"),
+            "unexpected error: {err}"
+        );
+    }
+
+    #[wasm_bindgen_test]
+    fn tls_version_defaults_when_omitted() {
+        let config = from_wasm_strict::<ProverConfig>(valid_prover_config()).unwrap();
+        assert_eq!(config.tls_version, None);
+    }
+
+    #[wasm_bindgen_test]
+    fn parses_tls_version_values() {
+        for (name, expected) in [("V1_2", TlsVersion::V1_2), ("V1_3", TlsVersion::V1_3)] {
+            let value = valid_prover_config();
+            let obj = value.unchecked_ref::<js_sys::Object>();
+            js_sys::Reflect::set(obj, &"tls_version".into(), &name.into()).unwrap();
+
+            let config = from_wasm_strict::<ProverConfig>(value).unwrap();
+            assert_eq!(config.tls_version, Some(expected));
+        }
+    }
+
+    #[wasm_bindgen_test]
+    fn rejects_unknown_tls_version() {
+        let value = valid_prover_config();
+        let obj = value.unchecked_ref::<js_sys::Object>();
+        js_sys::Reflect::set(obj, &"tls_version".into(), &"TLS1.3".into()).unwrap();
+
+        assert!(from_wasm_strict::<ProverConfig>(value).is_err());
+    }
+
+    fn valid_verifier_config() -> JsValue {
+        let obj = js_sys::Object::new();
+        let set = |key: &str, value: JsValue| {
+            js_sys::Reflect::set(&obj, &key.into(), &value).unwrap();
+        };
+
+        set("max_sent_data", 1024u32.into());
+        set("max_recv_data", 2048u32.into());
+
+        obj.into()
+    }
+
+    #[wasm_bindgen_test]
+    fn verifier_config_accepts_declared_fields_and_nested_session() {
+        let value = valid_verifier_config();
+        let obj = value.unchecked_ref::<js_sys::Object>();
+        let session = js_sys::Object::new();
+        js_sys::Reflect::set(&session, &"max_num_streams".into(), &4096u32.into()).unwrap();
+        js_sys::Reflect::set(obj, &"session".into(), &session.into()).unwrap();
+
+        let config = from_wasm_strict::<VerifierConfig>(value).unwrap();
+        assert_eq!(config.max_sent_data, 1024);
+        assert_eq!(config.max_recv_data, 2048);
+        assert_eq!(config.session.max_num_streams, Some(4096));
+    }
+
+    #[wasm_bindgen_test]
+    fn verifier_config_rejects_unknown_nested_field() {
+        let value = valid_verifier_config();
+        let obj = value.unchecked_ref::<js_sys::Object>();
+        let session = js_sys::Object::new();
+        js_sys::Reflect::set(&session, &"max_num_streams".into(), &4096u32.into()).unwrap();
+        js_sys::Reflect::set(&session, &"maxNumStreams".into(), &1u32.into()).unwrap();
+        js_sys::Reflect::set(obj, &"session".into(), &session.into()).unwrap();
+
+        let err = from_wasm_strict::<VerifierConfig>(value).unwrap_err();
+        assert!(
+            err.to_string().contains("maxNumStreams"),
             "unexpected error: {err}"
         );
     }

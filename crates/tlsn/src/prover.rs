@@ -1,6 +1,6 @@
 //! Prover.
 
-mod client;
+pub(crate) mod client;
 mod close;
 mod conn;
 mod control;
@@ -41,7 +41,7 @@ use tlsn_core::{
     config::{
         prove::ProveConfig, prover::ProverConfig, tls::TlsClientConfig, tls_commit::TlsCommitConfig,
     },
-    connection::{HandshakeData, ServerName},
+    connection::{HandshakeData, ServerName, TlsVersion},
     transcript::{TlsTranscript, Transcript},
 };
 use tlsn_mux::{Handle, Stream};
@@ -186,7 +186,12 @@ impl Prover<state::CommitAccepted<Mpc>> {
         let ProverDeps::Mpc(deps) = self.state.deps else {
             unreachable!("mpc-tls received incorrect deps")
         };
-        let ProverMpcDeps { vm, mpc_tls, keys } = *deps;
+        let ProverMpcDeps {
+            vm,
+            mpc_tls,
+            keys,
+            tls_version,
+        } = *deps;
 
         let ServerName::Dns(server_name) = config.server_name();
         let server_name =
@@ -194,7 +199,7 @@ impl Prover<state::CommitAccepted<Mpc>> {
         let span = self.span.clone();
 
         let keys = keys.expect("keys should be available");
-        let client = MpcTlsClient::new(keys, vm, span, &config, server_name, mpc_tls)?;
+        let client = MpcTlsClient::new(keys, vm, span, &config, server_name, mpc_tls, tls_version)?;
         let tls_client: Box<dyn TlsClient<Error = Error> + Send> = Box::new(client);
 
         let control = ProverControl {
@@ -254,6 +259,7 @@ impl Prover<state::CommitAccepted<Proxy>> {
         let ProverDeps::Proxy(ProverProxyDeps {
             prover: proxy_prover,
             id,
+            tls_version,
         }) = self.state.deps
         else {
             unreachable!("proxy-tls received incorrect deps")
@@ -267,8 +273,12 @@ impl Prover<state::CommitAccepted<Proxy>> {
         let server_name =
             TlsServerName::try_from(server_name.as_ref()).expect("name was validated");
 
-        let tls_client: Box<dyn TlsClient<Error = Error> + Send> =
-            Box::new(ProxyTlsClient::new(proxy_prover, &config, server_name)?);
+        let tls_client: Box<dyn TlsClient<Error = Error> + Send> = Box::new(ProxyTlsClient::new(
+            proxy_prover,
+            &config,
+            server_name,
+            tls_version,
+        )?);
 
         let control = ProverControl {
             decrypt: tls_client.decrypt(),
@@ -494,9 +504,8 @@ where
         // The prover drops the proof output.
         let _ = verify_tags(
             &mut vm,
-            (keys.server_write_key, keys.server_write_iv),
-            keys.server_write_mac_key,
-            tls_transcript.version(),
+            keys.recv_tag_key_iv(),
+            keys.server_write_mac_key(),
             tls_transcript.recv().to_vec(),
         )
         .map_err(|err| {
@@ -757,6 +766,19 @@ where
     Ok(drained)
 }
 
+/// Validates that the requested server-identity disclosure is supported for
+/// the negotiated TLS version.
+fn validate_server_identity_config(version: TlsVersion, server_identity: bool) -> Result<()> {
+    if version == TlsVersion::V1_3 && !server_identity {
+        return Err(Error::config().with_msg(
+            "TLS 1.3 does not support hiding the server identity; enable server identity \
+             disclosure or use TLS 1.2",
+        ));
+    }
+
+    Ok(())
+}
+
 impl Prover<state::Committed> {
     /// Returns the TLS transcript.
     pub fn tls_transcript(&self) -> &TlsTranscript {
@@ -787,6 +809,8 @@ impl Prover<state::Committed> {
             transcript,
             ..
         } = &mut self.state;
+
+        validate_server_identity_config(tls_transcript.version(), config.server_identity())?;
 
         let handshake = config.server_identity().then(|| {
             (

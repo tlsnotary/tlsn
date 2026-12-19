@@ -67,6 +67,29 @@ impl PendingKeyExchange {
         }
     }
 
+    /// Selects a configured curve before the server key is known.
+    ///
+    /// This is used when the protocol must advertise a key share before the
+    /// peer selects a group (for example TLS 1.3 ClientHello).
+    pub fn select_curve(&mut self, curve: Curve) -> Result<(), KeyExchangeError> {
+        if !self.exchanges.contains_key(&curve) {
+            return Err(KeyExchangeError::state(
+                "key exchange curve is not configured",
+            ));
+        }
+
+        if let Some(selected) = self.selected
+            && selected != curve
+        {
+            return Err(KeyExchangeError::state(
+                "key exchange curve is already selected",
+            ));
+        }
+
+        self.selected = Some(curve);
+        Ok(())
+    }
+
     fn inner(
         &self,
     ) -> Result<&(dyn KeyExchange<Key = PublicKey> + Send + Sync + 'static), KeyExchangeError> {
@@ -183,8 +206,16 @@ impl KeyExchange for PendingKeyExchange {
         self.inner().ok().and_then(|ke| ke.server_key())
     }
 
+    fn local_key(&self) -> Result<PublicKey, KeyExchangeError> {
+        self.inner()?.local_key()
+    }
+
     fn client_key(&self) -> Result<PublicKey, KeyExchangeError> {
         self.inner()?.client_key()
+    }
+
+    fn client_keys(&self) -> Result<Vec<PublicKey>, KeyExchangeError> {
+        self.exchanges.values().map(|ke| ke.client_key()).collect()
     }
 
     async fn setup(&mut self, ctx: &mut Context) -> Result<(), KeyExchangeError> {
@@ -353,5 +384,31 @@ mod tests {
         let err = ke.set_server_key(p384_key).unwrap_err();
         assert!(err.to_string().contains("already selected"));
         assert_eq!(ke.server_key().unwrap().curve(), Curve::P256);
+    }
+
+    #[tokio::test]
+    async fn test_pending_key_exchange_select_curve() {
+        let (send, recv) = test_cots();
+        let mut ke =
+            PendingKeyExchange::new(Role::Leader, [Curve::P256, Curve::P384], &send, &recv);
+
+        // Selecting a curve that was not configured is rejected.
+        let mut single = PendingKeyExchange::new(Role::Leader, [Curve::P256], &send, &recv);
+        let err = single.select_curve(Curve::P384).unwrap_err();
+        assert!(err.to_string().contains("not configured"));
+
+        // Selection before the server key is known succeeds and is idempotent.
+        ke.select_curve(Curve::P384).unwrap();
+        ke.select_curve(Curve::P384).unwrap();
+
+        // A conflicting selection is rejected.
+        let err = ke.select_curve(Curve::P256).unwrap_err();
+        assert!(err.to_string().contains("already selected"));
+
+        // The selected curve is the one used by compute_shares/alloc_vm paths;
+        // a mismatched server key is rejected by set_server_key.
+        let p256_key = public_key::<mpz_fields::p256::P256>(Curve::P256);
+        let err = ke.set_server_key(p256_key).unwrap_err();
+        assert!(err.to_string().contains("already selected"));
     }
 }

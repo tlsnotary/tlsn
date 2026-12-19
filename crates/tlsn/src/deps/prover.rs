@@ -1,4 +1,4 @@
-use mpc_tls::{MpcTlsLeader, SessionKeys};
+use mpc_tls::{MpcTlsLeader, SessionKeysVersion};
 use mpz_common::{Context, ContextId};
 use mpz_core::Block;
 use mpz_garble_core::Delta;
@@ -7,7 +7,10 @@ use mpz_ot::{
     rcot::shared::{SharedRCOTReceiver, SharedRCOTSender, SingleFlushRCOTSender},
 };
 use std::sync::Arc;
-use tlsn_core::config::tls_commit::{mpc::MpcTlsConfig, proxy::ProxyTlsConfig};
+use tlsn_core::{
+    config::tls_commit::{mpc::MpcTlsConfig, proxy::ProxyTlsConfig},
+    connection::TlsVersion,
+};
 use tlsn_deap::Deap;
 use tokio::sync::Mutex;
 use tracing::debug;
@@ -40,7 +43,8 @@ cfg_select! {
 pub(crate) struct ProverMpcDeps {
     pub(crate) vm: Arc<Mutex<Deap<ProverMpc, ProverZk>>>,
     pub(crate) mpc_tls: MpcTlsLeader,
-    pub(crate) keys: Option<SessionKeys>,
+    pub(crate) keys: Option<SessionKeysVersion>,
+    pub(crate) tls_version: TlsVersion,
 }
 
 impl std::fmt::Debug for ProverMpcDeps {
@@ -95,6 +99,7 @@ impl ProverMpcDeps {
             vm,
             mpc_tls,
             keys: None,
+            tls_version: config.tls_version(),
         }
     }
 
@@ -125,6 +130,7 @@ impl ProverMpcDeps {
 pub(crate) struct ProverProxyDeps {
     pub(crate) prover: Box<ProxyProver>,
     pub(crate) id: ContextId,
+    pub(crate) tls_version: TlsVersion,
 }
 
 impl std::fmt::Debug for ProverProxyDeps {
@@ -135,7 +141,7 @@ impl std::fmt::Debug for ProverProxyDeps {
 
 impl ProverProxyDeps {
     #[rustfmt::skip]
-    pub(crate) fn new(_config: &ProxyTlsConfig, ctx: Context) -> Self {
+    pub(crate) fn new(config: &ProxyTlsConfig, ctx: Context) -> Self {
         let vm = cfg_select! {
             tlsn_insecure => { mpz_ideal_vm::IdealVm::new() }
             _ => {{
@@ -154,11 +160,12 @@ impl ProverProxyDeps {
         };
 
         let id = ctx.id().to_owned();
-        let prover = ProxyProver::new(vm, ctx);
+        let prover = ProxyProver::new(vm, ctx, config.tls_version());
 
         Self {
             prover: Box::new(prover),
             id,
+            tls_version: config.tls_version(),
         }
     }
 

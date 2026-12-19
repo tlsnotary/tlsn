@@ -15,7 +15,10 @@ use csv::WriterBuilder;
 use harness_core::{
     ExecutorConfig, Id, IoMode, Role, TEST_APP_BANDWIDTH, TEST_APP_DELAY, TEST_PROTO_BANDWIDTH,
     TEST_PROTO_DELAY,
-    bench::{BenchItems, BenchOutput, Measurement, WARM_UP_BENCH, WARM_UP_BENCH_PROXY},
+    bench::{
+        BenchItems, BenchMode, BenchOutput, Measurement, TlsVersion, WARM_UP_BENCH,
+        WARM_UP_BENCH_PROXY,
+    },
     network::NetworkConfig,
     rpc::{BenchCmd, TestCmd},
     test::TestStatus,
@@ -38,6 +41,7 @@ struct BenchStats {
     upload_size: usize,
     download_size: usize,
     proxy: bool,
+    tls_version: TlsVersion,
     times: Vec<u64>,
 }
 
@@ -73,9 +77,10 @@ fn print_bench_summary(stats: &[BenchStats]) {
         let group_name = stat.group.as_deref().unwrap_or("unnamed");
         let mode = if stat.proxy { "proxy" } else { "mpc" };
         println!(
-            "{} [{}] ({} Mbps, {}ms latency, {}KB↑ {}KB↓):",
+            "{} [{}, TLS {}] ({} Mbps, {}ms latency, {}KB↑ {}KB↓):",
             group_name,
             mode,
+            stat.tls_version,
             stat.bandwidth,
             stat.latency,
             stat.upload_size / 1024,
@@ -84,6 +89,54 @@ fn print_bench_summary(stats: &[BenchStats]) {
         println!("  Median:  {:.2}s", stat.median() / 1000.0);
         println!();
     }
+}
+
+fn bench_config_key(config: &harness_core::bench::Bench) -> String {
+    format!(
+        "{:?}|{}|{}|{}|{}|{}|{}",
+        config.group,
+        config.bandwidth,
+        config.protocol_latency,
+        config.upload_size,
+        config.download_size,
+        config.is_proxy(),
+        config.tls_version
+    )
+}
+
+fn parse_bench_stats(key: &str, times: Vec<u64>) -> Option<BenchStats> {
+    let parts: Vec<&str> = key.split('|').collect();
+    if parts.len() < 7 {
+        return None;
+    }
+
+    let group = if parts[0] == "None" {
+        None
+    } else {
+        Some(
+            parts[0]
+                .trim_start_matches("Some(\"")
+                .trim_end_matches("\")")
+                .to_string(),
+        )
+    };
+    let bandwidth: usize = parts[1].parse().unwrap_or(0);
+    let latency: usize = parts[2].parse().unwrap_or(0);
+    let upload_size: usize = parts[3].parse().unwrap_or(0);
+    let download_size: usize = parts[4].parse().unwrap_or(0);
+    let proxy: bool = parts[5].parse().unwrap_or(false);
+    let tls_version: TlsVersion = parts[6].parse().unwrap_or_default();
+
+    Some(BenchStats {
+        group,
+        bandwidth,
+        latency,
+        upload_size,
+        download_size,
+        proxy,
+        tls_version,
+        times,
+    })
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum, Default)]
@@ -314,6 +367,9 @@ pub async fn main() -> Result<()> {
             samples,
             samples_override,
             skip_warmup,
+            tls_version,
+            mode,
+            defer_decryption,
         } => {
             // Print configuration info
             println!("TLSNotary Benchmark Harness");
@@ -325,9 +381,15 @@ pub async fn main() -> Result<()> {
             let output_file = std::fs::File::create(output)?;
             let mut writer = WriterBuilder::new().from_writer(output_file);
 
-            let actual_benches = items.to_benches(samples, samples_override);
-            let has_proxy = actual_benches.iter().any(|b| b.proxy);
-            let has_mpc = actual_benches.iter().any(|b| !b.proxy);
+            let mut actual_benches = items.to_benches(samples, samples_override);
+            if let Some(mode) = mode {
+                for bench in &mut actual_benches {
+                    bench.mode = mode;
+                }
+            }
+
+            let has_proxy = actual_benches.iter().any(|b| b.is_proxy());
+            let has_mpc = actual_benches.iter().any(|b| !b.is_proxy());
 
             let mut benches = Vec::new();
             if !skip_warmup {
@@ -339,6 +401,17 @@ pub async fn main() -> Result<()> {
                 }
             }
             benches.extend(actual_benches);
+
+            if let Some(tls_version) = tls_version {
+                for bench in &mut benches {
+                    bench.tls_version = tls_version;
+                }
+            }
+            if let Some(defer_decryption) = defer_decryption {
+                for bench in &mut benches {
+                    bench.defer_decryption = defer_decryption;
+                }
+            }
 
             runner.start_services().await?;
             runner.exec_p.start().await?;
@@ -406,15 +479,7 @@ pub async fn main() -> Result<()> {
 
                 // Collect metrics for stats (skip warmup benches)
                 if !is_warmup {
-                    let config_key = format!(
-                        "{:?}|{}|{}|{}|{}|{}",
-                        config.group,
-                        config.bandwidth,
-                        config.protocol_latency,
-                        config.upload_size,
-                        config.download_size,
-                        config.proxy
-                    );
+                    let config_key = bench_config_key(config);
                     measurements_by_config
                         .entry(config_key)
                         .or_default()
@@ -435,33 +500,8 @@ pub async fn main() -> Result<()> {
             let mut all_stats: Vec<BenchStats> = Vec::new();
             for (key, times) in measurements_by_config {
                 // Parse back the config from the key
-                let parts: Vec<&str> = key.split('|').collect();
-                if parts.len() >= 6 {
-                    let group = if parts[0] == "None" {
-                        None
-                    } else {
-                        Some(
-                            parts[0]
-                                .trim_start_matches("Some(\"")
-                                .trim_end_matches("\")")
-                                .to_string(),
-                        )
-                    };
-                    let bandwidth: usize = parts[1].parse().unwrap_or(0);
-                    let latency: usize = parts[2].parse().unwrap_or(0);
-                    let upload_size: usize = parts[3].parse().unwrap_or(0);
-                    let download_size: usize = parts[4].parse().unwrap_or(0);
-                    let proxy: bool = parts[5].parse().unwrap_or(false);
-
-                    all_stats.push(BenchStats {
-                        group,
-                        bandwidth,
-                        latency,
-                        upload_size,
-                        download_size,
-                        proxy,
-                        times,
-                    });
+                if let Some(stats) = parse_bench_stats(&key, times) {
+                    all_stats.push(stats);
                 }
             }
 
@@ -469,6 +509,7 @@ pub async fn main() -> Result<()> {
             all_stats.sort_by(|a, b| {
                 a.group
                     .cmp(&b.group)
+                    .then(a.tls_version.to_string().cmp(&b.tls_version.to_string()))
                     .then(a.latency.cmp(&b.latency))
                     .then(a.bandwidth.cmp(&b.bandwidth))
             });
@@ -522,4 +563,64 @@ pub async fn main() -> Result<()> {
     }
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bench_stats_median_handles_empty_odd_and_even_samples() {
+        let mut stats = BenchStats {
+            group: None,
+            bandwidth: 0,
+            latency: 0,
+            upload_size: 0,
+            download_size: 0,
+            proxy: false,
+            tls_version: TlsVersion::V1_2,
+            times: vec![],
+        };
+        assert_eq!(stats.median(), 0.0);
+
+        stats.times = vec![300, 100, 200];
+        assert_eq!(stats.median(), 200.0);
+
+        stats.times = vec![400, 100, 300, 200];
+        assert_eq!(stats.median(), 250.0);
+    }
+
+    #[test]
+    fn bench_config_key_roundtrips_tls_version_and_fields() {
+        let mut config = WARM_UP_BENCH.clone();
+        config.group = Some("g".to_string());
+        config.bandwidth = 123;
+        config.protocol_latency = 45;
+        config.upload_size = 678;
+        config.download_size = 910;
+        config.mode = BenchMode::Proxy;
+        config.tls_version = TlsVersion::V1_3;
+
+        let key = bench_config_key(&config);
+        let stats = parse_bench_stats(&key, vec![10, 20]).unwrap();
+        assert_eq!(stats.group.as_deref(), Some("g"));
+        assert_eq!(stats.bandwidth, 123);
+        assert_eq!(stats.latency, 45);
+        assert_eq!(stats.upload_size, 678);
+        assert_eq!(stats.download_size, 910);
+        assert!(stats.proxy);
+        assert_eq!(stats.tls_version, TlsVersion::V1_3);
+        assert_eq!(stats.times, vec![10, 20]);
+    }
+
+    #[test]
+    fn parse_bench_stats_handles_unnamed_group_and_rejects_malformed_key() {
+        let config = WARM_UP_BENCH.clone();
+        let key = bench_config_key(&config);
+        let stats = parse_bench_stats(&key, vec![1]).unwrap();
+        assert_eq!(stats.group, None);
+        assert_eq!(stats.tls_version, TlsVersion::V1_2);
+
+        assert!(parse_bench_stats("too|short", vec![]).is_none());
+    }
 }

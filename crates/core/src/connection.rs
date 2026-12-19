@@ -9,10 +9,11 @@ use tls_core::msgs::{codec::Codec, enums::NamedGroup, handshake::ServerECDHParam
 use crate::webpki::{CertificateDer, ServerCertVerifier, ServerCertVerifierError};
 
 /// TLS version.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TlsVersion {
     /// TLS 1.2.
+    #[default]
     V1_2,
     /// TLS 1.3.
     V1_3,
@@ -263,7 +264,7 @@ pub struct TranscriptLength {
 }
 
 /// TLS 1.2 certificate binding.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CertBindingV1_2 {
     /// Client random.
     pub client_random: [u8; 32],
@@ -273,18 +274,47 @@ pub struct CertBindingV1_2 {
     pub server_ephemeral_key: ServerEphemKey,
 }
 
+/// TLS 1.3 CertificateVerify signature scheme.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SignatureScheme13 {
+    /// `ecdsa_secp256r1_sha256` (0x0403).
+    EcdsaSecp256r1Sha256,
+    /// `ecdsa_secp384r1_sha384` (0x0503).
+    EcdsaSecp384r1Sha384,
+    /// `rsa_pss_rsae_sha256` (0x0804).
+    RsaPssRsaeSha256,
+}
+
+/// TLS 1.3 certificate binding.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CertBindingV1_3 {
+    /// Transcript hash H(ClientHello .. Certificate) — the input the server
+    /// signs in CertificateVerify (RFC 8446 §4.4.3).
+    pub cv_transcript_hash: [u8; 32],
+    /// Signature scheme used in CertificateVerify.
+    pub sig_scheme: SignatureScheme13,
+}
+
 /// TLS certificate binding.
 ///
 /// This is the data that the server signs using its public key in the
 /// certificate it presents during the TLS handshake. This provides a binding
 /// between the server's identity and the ephemeral keys used to authenticate
 /// the TLS session.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+///
+/// In TLS 1.2 the server signs the randoms and the ephemeral key exchange
+/// parameters ([`CertBinding::V1_2`]). In TLS 1.3 the server signs the running
+/// handshake transcript hash in CertificateVerify ([`CertBinding::V1_3`]); the
+/// ephemeral key is included in that hash.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 #[non_exhaustive]
 pub enum CertBinding {
     /// TLS 1.2 certificate binding.
     V1_2(CertBindingV1_2),
+    /// TLS 1.3 certificate binding.
+    V1_3(CertBindingV1_3),
 }
 
 /// TLS handshake data.
@@ -299,35 +329,44 @@ pub struct HandshakeData {
 }
 
 impl HandshakeData {
-    /// Verifies the handshake data.
+    /// Verifies the handshake data against the session binding observed by the
+    /// verifier.
+    ///
+    /// Checks that [`binding`](Self::binding) equals `expected_binding`,
+    /// verifies the certificate chain for `server_name` at `time`, and verifies
+    /// the server signature over the expected binding's data: TLS 1.2 signs the
+    /// randoms and ephemeral key, TLS 1.3 signs the handshake transcript hash.
     ///
     /// # Arguments
     ///
-    /// * `verifier` - Cerificate verifier.
+    /// * `verifier` - Certificate verifier.
     /// * `time` - The time of the connection.
-    /// * `server_ephemeral_key` - The server's ephemeral key.
+    /// * `expected_binding` - The session binding observed by the verifier.
     /// * `server_name` - The server name.
     pub fn verify(
         &self,
         verifier: &ServerCertVerifier,
         time: u64,
-        server_ephemeral_key: &ServerEphemKey,
+        expected_binding: &CertBinding,
         server_name: &ServerName,
     ) -> Result<(), HandshakeVerificationError> {
-        #[allow(irrefutable_let_patterns)]
-        let CertBinding::V1_2(CertBindingV1_2 {
-            client_random,
-            server_random,
-            server_ephemeral_key: expected_server_ephemeral_key,
-        }) = &self.binding
-        else {
-            unreachable!("only TLS 1.2 is implemented")
-        };
-
-        if server_ephemeral_key != expected_server_ephemeral_key {
-            return Err(HandshakeVerificationError::InvalidServerEphemeralKey);
+        if &self.binding != expected_binding {
+            return Err(HandshakeVerificationError::BindingMismatch);
         }
 
+        match expected_binding {
+            CertBinding::V1_2(binding) => self.verify_v1_2(verifier, time, server_name, binding),
+            CertBinding::V1_3(binding) => self.verify_v1_3(verifier, time, server_name, binding),
+        }
+    }
+
+    /// Verifies the cert chain to a trusted root at `time` for `server_name`.
+    fn verify_cert_chain(
+        &self,
+        verifier: &ServerCertVerifier,
+        time: u64,
+        server_name: &ServerName,
+    ) -> Result<(), HandshakeVerificationError> {
         let (end_entity, intermediates) = self
             .certs
             .split_first()
@@ -339,8 +378,42 @@ impl HandshakeData {
             .verify_server_cert(end_entity, intermediates, server_name, time)
             .map_err(HandshakeVerificationError::ServerCert)?;
 
-        // Verify the signature matches the certificate and key exchange
-        // parameters.
+        Ok(())
+    }
+
+    /// Borrows the end-entity certificate (`certs[0]`) DER. Callers keep the
+    /// returned value alive while parsing it into a [`webpki::EndEntityCert`].
+    fn end_entity_der(
+        &self,
+    ) -> Result<webpki_types::CertificateDer<'_>, HandshakeVerificationError> {
+        let end_entity = self
+            .certs
+            .first()
+            .ok_or(HandshakeVerificationError::MissingCerts)?;
+        Ok(webpki_types::CertificateDer::from(end_entity.0.as_slice()))
+    }
+
+    /// TLS 1.2: verify the ServerKeyExchange signature over
+    /// `client_random || server_random || kx_params`.
+    fn verify_v1_2(
+        &self,
+        verifier: &ServerCertVerifier,
+        time: u64,
+        server_name: &ServerName,
+        binding: &CertBindingV1_2,
+    ) -> Result<(), HandshakeVerificationError> {
+        let CertBindingV1_2 {
+            client_random,
+            server_random,
+            server_ephemeral_key,
+        } = binding;
+
+        self.verify_cert_chain(verifier, time, server_name)?;
+        let end_entity_der = self.end_entity_der()?;
+        let end_entity = webpki::EndEntityCert::try_from(&end_entity_der)
+            .map_err(|_| HandshakeVerificationError::InvalidEndEntityCertificate)?;
+
+        // Verify the signature matches the certificate and key exchange parameters.
         let mut message = Vec::new();
         message.extend_from_slice(client_random);
         message.extend_from_slice(server_random);
@@ -367,9 +440,46 @@ impl HandshakeData {
             }
         };
 
-        let end_entity = webpki_types::CertificateDer::from(end_entity.0.as_slice());
-        let end_entity = webpki::EndEntityCert::try_from(&end_entity)
+        end_entity
+            .verify_signature(sig_alg, &message, &self.sig.sig)
+            .map_err(|_| HandshakeVerificationError::InvalidServerSignature)?;
+
+        Ok(())
+    }
+
+    /// TLS 1.3: verify the CertificateVerify signature over the reconstructed
+    /// signed message (RFC 8446 §4.4.3).
+    fn verify_v1_3(
+        &self,
+        verifier: &ServerCertVerifier,
+        time: u64,
+        server_name: &ServerName,
+        binding: &CertBindingV1_3,
+    ) -> Result<(), HandshakeVerificationError> {
+        self.verify_cert_chain(verifier, time, server_name)?;
+        let end_entity_der = self.end_entity_der()?;
+        let end_entity = webpki::EndEntityCert::try_from(&end_entity_der)
             .map_err(|_| HandshakeVerificationError::InvalidEndEntityCertificate)?;
+
+        // Reconstruct the CertificateVerify signed message (RFC 8446 §4.4.3):
+        //   64 * 0x20 || "TLS 1.3, server CertificateVerify" || 0x00 || hash.
+        let mut message = Vec::with_capacity(64 + 33 + 1 + 32);
+        message.extend_from_slice(&[0x20; 64]);
+        message.extend_from_slice(b"TLS 1.3, server CertificateVerify");
+        message.push(0x00);
+        message.extend_from_slice(&binding.cv_transcript_hash);
+
+        // The scheme is taken from the binding (authoritative for 1.3;
+        // `ServerSignature.alg` is only informational). `rsa_pss_rsae_sha256`
+        // signs PSS over an `rsaEncryption`-keyed cert, which in rustls-webpki
+        // is the `RSA_PSS_*_LEGACY_KEY` algorithm; the crate provides no
+        // non-legacy PSS constant, so `rsa_pss_pss_*` keys are unsupported.
+        use webpki::ring as alg;
+        let sig_alg = match binding.sig_scheme {
+            SignatureScheme13::EcdsaSecp256r1Sha256 => alg::ECDSA_P256_SHA256,
+            SignatureScheme13::EcdsaSecp384r1Sha384 => alg::ECDSA_P384_SHA384,
+            SignatureScheme13::RsaPssRsaeSha256 => alg::RSA_PSS_2048_8192_SHA256_LEGACY_KEY,
+        };
 
         end_entity
             .verify_signature(sig_alg, &message, &self.sig.sig)
@@ -389,8 +499,8 @@ pub enum HandshakeVerificationError {
     MissingCerts,
     #[error("invalid server signature")]
     InvalidServerSignature,
-    #[error("invalid server ephemeral key")]
-    InvalidServerEphemeralKey,
+    #[error("server certificate binding does not match the expected session binding")]
+    BindingMismatch,
     #[error("server certificate verification failed: {0}")]
     ServerCert(ServerCertVerifierError),
 }
@@ -403,6 +513,22 @@ mod tests {
     use hex::FromHex;
     use rstest::*;
     use tlsn_data_fixtures::http::{request::GET_WITH_HEADER, response::OK_JSON};
+
+    #[test]
+    fn test_signature_scheme13_serde_names() {
+        assert_eq!(
+            serde_json::to_string(&SignatureScheme13::EcdsaSecp256r1Sha256).unwrap(),
+            "\"ecdsa_secp256r1_sha256\""
+        );
+        assert_eq!(
+            serde_json::to_string(&SignatureScheme13::EcdsaSecp384r1Sha384).unwrap(),
+            "\"ecdsa_secp384r1_sha384\""
+        );
+        assert_eq!(
+            serde_json::to_string(&SignatureScheme13::RsaPssRsaeSha256).unwrap(),
+            "\"rsa_pss_rsae_sha256\""
+        );
+    }
 
     #[test]
     fn test_server_ephem_key_p384() {
@@ -464,7 +590,7 @@ mod tests {
                 .verify(
                     verifier,
                     data.connection_info.time,
-                    data.server_ephemeral_key(),
+                    &data.server_cert_data.binding,
                     &data.server_name,
                 )
                 .is_ok()
@@ -485,7 +611,7 @@ mod tests {
                 .verify(
                     verifier,
                     data.connection_info.time,
-                    data.server_ephemeral_key(),
+                    &data.server_cert_data.binding,
                     &data.server_name,
                 )
                 .is_ok()
@@ -506,7 +632,7 @@ mod tests {
         let err = data.server_cert_data.verify(
             verifier,
             bad_time,
-            data.server_ephemeral_key(),
+            &data.server_cert_data.binding,
             &data.server_name,
         );
 
@@ -532,7 +658,7 @@ mod tests {
         let err = data.server_cert_data.verify(
             verifier,
             data.connection_info.time,
-            data.server_ephemeral_key(),
+            &data.server_cert_data.binding,
             &data.server_name,
         );
 
@@ -557,7 +683,7 @@ mod tests {
         let err = data.server_cert_data.verify(
             verifier,
             data.connection_info.time,
-            data.server_ephemeral_key(),
+            &data.server_cert_data.binding,
             &data.server_name,
         );
 
@@ -583,7 +709,7 @@ mod tests {
         let err = data.server_cert_data.verify(
             verifier,
             data.connection_info.time,
-            data.server_ephemeral_key(),
+            &data.server_cert_data.binding,
             &data.server_name,
         );
 
@@ -602,13 +728,16 @@ mod tests {
         #[case] mut data: ConnectionFixture,
     ) {
         let CertBinding::V1_2(CertBindingV1_2 { client_random, .. }) =
-            &mut data.server_cert_data.binding;
+            &mut data.server_cert_data.binding
+        else {
+            panic!("connection fixtures are TLS 1.2");
+        };
         client_random[31] = client_random[31].wrapping_add(1);
 
         let err = data.server_cert_data.verify(
             verifier,
             data.connection_info.time,
-            data.server_ephemeral_key(),
+            &data.server_cert_data.binding,
             &data.server_name,
         );
 
@@ -631,7 +760,7 @@ mod tests {
         let err = data.server_cert_data.verify(
             verifier,
             data.connection_info.time,
-            data.server_ephemeral_key(),
+            &data.server_cert_data.binding,
             &data.server_name,
         );
 
@@ -654,7 +783,7 @@ mod tests {
         let err = data.server_cert_data.verify(
             verifier,
             data.connection_info.time,
-            data.server_ephemeral_key(),
+            &data.server_cert_data.binding,
             &bad_name,
         );
 
@@ -664,26 +793,63 @@ mod tests {
         ));
     }
 
-    /// Expect to fail because the ephemeral key provided is wrong.
+    /// Expect to fail because the observed binding does not match.
     #[rstest]
     #[case::tlsnotary(tlsnotary())]
     #[case::appliedzkp(appliedzkp())]
-    fn test_invalid_ephemeral_key(verifier: &ServerCertVerifier, #[case] data: ConnectionFixture) {
+    fn test_binding_mismatch(verifier: &ServerCertVerifier, #[case] data: ConnectionFixture) {
         let wrong_ephemeral_key = ServerEphemKey {
             typ: KeyType::SECP256R1,
             key: Vec::<u8>::from_hex(include_bytes!("./fixtures/data/unknown/pubkey")).unwrap(),
         };
 
+        let mut expected_binding = data.server_cert_data.binding.clone();
+        let CertBinding::V1_2(binding) = &mut expected_binding else {
+            panic!("connection fixtures are TLS 1.2");
+        };
+        binding.server_ephemeral_key = wrong_ephemeral_key;
+
         let err = data.server_cert_data.verify(
             verifier,
             data.connection_info.time,
-            &wrong_ephemeral_key,
+            &expected_binding,
             &data.server_name,
         );
 
         assert!(matches!(
             err.unwrap_err(),
-            HandshakeVerificationError::InvalidServerEphemeralKey
+            HandshakeVerificationError::BindingMismatch
+        ));
+    }
+
+    /// A TLS 1.3 binding with a different handshake transcript hash must be
+    /// rejected before any signature or chain verification.
+    #[rstest]
+    #[case::tlsnotary(tlsnotary())]
+    #[case::appliedzkp(appliedzkp())]
+    fn test_binding_mismatch_v1_3(
+        verifier: &ServerCertVerifier,
+        #[case] mut data: ConnectionFixture,
+    ) {
+        data.server_cert_data.binding = CertBinding::V1_3(CertBindingV1_3 {
+            cv_transcript_hash: [0xAA; 32],
+            sig_scheme: SignatureScheme13::EcdsaSecp256r1Sha256,
+        });
+        let expected_binding = CertBinding::V1_3(CertBindingV1_3 {
+            cv_transcript_hash: [0xBB; 32],
+            sig_scheme: SignatureScheme13::EcdsaSecp256r1Sha256,
+        });
+
+        let err = data.server_cert_data.verify(
+            verifier,
+            data.connection_info.time,
+            &expected_binding,
+            &data.server_name,
+        );
+
+        assert!(matches!(
+            err.unwrap_err(),
+            HandshakeVerificationError::BindingMismatch
         ));
     }
 
@@ -701,13 +867,100 @@ mod tests {
         let err = data.server_cert_data.verify(
             verifier,
             data.connection_info.time,
-            data.server_ephemeral_key(),
+            &data.server_cert_data.binding,
             &data.server_name,
         );
 
         assert!(matches!(
             err.unwrap_err(),
             HandshakeVerificationError::MissingCerts
+        ));
+    }
+
+    /// A TLS 1.3 handshake dispatches to the 1.3 path and fails here at the
+    /// empty certificate chain.
+    #[rstest]
+    #[case::tlsnotary(tlsnotary())]
+    #[case::appliedzkp(appliedzkp())]
+    fn test_verify_v1_3_dispatch(
+        verifier: &ServerCertVerifier,
+        #[case] mut data: ConnectionFixture,
+    ) {
+        data.server_cert_data.binding = CertBinding::V1_3(CertBindingV1_3 {
+            cv_transcript_hash: [0u8; 32],
+            sig_scheme: SignatureScheme13::RsaPssRsaeSha256,
+        });
+        data.server_cert_data.certs = Vec::new();
+
+        let err = data.server_cert_data.verify(
+            verifier,
+            data.connection_info.time,
+            &data.server_cert_data.binding,
+            &data.server_name,
+        );
+
+        assert!(matches!(
+            err.unwrap_err(),
+            HandshakeVerificationError::MissingCerts
+        ));
+    }
+
+    /// A TLS 1.3 handshake with a valid chain but a signature that does not
+    /// cover the binding's transcript hash fails signature verification (not
+    /// the chain), exercising the full 1.3 verify path.
+    #[rstest]
+    #[case::tlsnotary(tlsnotary())]
+    #[case::appliedzkp(appliedzkp())]
+    fn test_verify_v1_3_bad_signature(
+        verifier: &ServerCertVerifier,
+        #[case] mut data: ConnectionFixture,
+    ) {
+        // Keep the real (valid) certificate chain but swap in a 1.3 binding;
+        // the fixtures' signature is a 1.2 signature over different data, so
+        // the reconstructed CertificateVerify message will not verify.
+        data.server_cert_data.binding = CertBinding::V1_3(CertBindingV1_3 {
+            cv_transcript_hash: [0x42u8; 32],
+            sig_scheme: SignatureScheme13::RsaPssRsaeSha256,
+        });
+
+        let err = data.server_cert_data.verify(
+            verifier,
+            data.connection_info.time,
+            &data.server_cert_data.binding,
+            &data.server_name,
+        );
+
+        assert!(matches!(
+            err.unwrap_err(),
+            HandshakeVerificationError::InvalidServerSignature
+        ));
+    }
+
+    /// A TLS 1.3 handshake whose chain does not reach a trusted root is
+    /// rejected at chain verification, which runs before the signature check.
+    #[rstest]
+    #[case::tlsnotary(tlsnotary())]
+    #[case::appliedzkp(appliedzkp())]
+    fn test_verify_v1_3_wrong_root(#[case] mut data: ConnectionFixture) {
+        // A verifier that trusts no roots — the real fixture chain cannot be
+        // anchored.
+        let untrusted = ServerCertVerifier::new(&RootCertStore::empty()).unwrap();
+
+        data.server_cert_data.binding = CertBinding::V1_3(CertBindingV1_3 {
+            cv_transcript_hash: [0x42u8; 32],
+            sig_scheme: SignatureScheme13::RsaPssRsaeSha256,
+        });
+
+        let err = data.server_cert_data.verify(
+            &untrusted,
+            data.connection_info.time,
+            &data.server_cert_data.binding,
+            &data.server_name,
+        );
+
+        assert!(matches!(
+            err.unwrap_err(),
+            HandshakeVerificationError::ServerCert(_)
         ));
     }
 }

@@ -1,5 +1,5 @@
 use hmac_sha256::{MSMode, NetworkMode, Prf, PrfConfig};
-use mpc_tls::{MpcTlsFollower, SessionKeys};
+use mpc_tls::{MpcTlsFollower, SessionKeysVersion};
 use mpz_common::{Context, ContextId};
 use mpz_core::Block;
 use mpz_garble_core::Delta;
@@ -41,7 +41,7 @@ cfg_select! {
 pub(crate) struct VerifierMpcDeps {
     pub(crate) vm: Arc<Mutex<Deap<VerifierMpc, VerifierZk>>>,
     pub(crate) mpc_tls: Box<MpcTlsFollower>,
-    pub(crate) keys: Option<SessionKeys>,
+    pub(crate) keys: Option<SessionKeysVersion>,
 }
 
 impl std::fmt::Debug for VerifierMpcDeps {
@@ -132,7 +132,7 @@ impl std::fmt::Debug for VerifierProxyDeps {
 
 impl VerifierProxyDeps {
     #[rustfmt::skip]
-    pub(crate) fn new(_config: &ProxyTlsConfig, ctx: Context) -> Self {
+    pub(crate) fn new(config: &ProxyTlsConfig, ctx: Context) -> Self {
         let vm = cfg_select! {
             tlsn_insecure => { mpz_ideal_vm::IdealVm::new() }
             _ => {{
@@ -159,7 +159,7 @@ impl VerifierProxyDeps {
         let prf = Prf::new(prf_config);
 
         let id = ctx.id().to_owned();
-        let verifier = ProxyVerifier::new(prf, vm, ctx);
+        let verifier = ProxyVerifier::new(prf, vm, ctx, config.tls_version());
 
         Self {
             verifier: Box::new(verifier),

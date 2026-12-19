@@ -1,4 +1,3 @@
-use mpc_tls::SessionKeys;
 use mpz_common::Context;
 use mpz_memory_core::binary::Binary;
 use mpz_vm_core::Vm;
@@ -6,20 +5,23 @@ use rangeset::set::RangeSet;
 use tlsn_core::{
     ProverOutput,
     config::prove::ProveConfig,
+    connection::TlsVersion,
     transcript::{
-        ContentType, Direction, TlsTranscript, Transcript, TranscriptCommitment, TranscriptSecret,
+        ContentType, Direction, Record, TlsTranscript, Transcript, TranscriptCommitment,
+        TranscriptSecret,
     },
 };
 
 use crate::{
     Error, Result,
+    keys::TlsKeys,
     transcript_internal::{TranscriptRefs, auth::prove_plaintext, commit::hash::prove_hash},
 };
 
 pub(crate) async fn prove<T: Vm<Binary> + Send + Sync>(
     ctx: &mut Context,
     vm: &mut T,
-    keys: &SessionKeys,
+    keys: &TlsKeys,
     transcript: &Transcript,
     tls_transcript: &TlsTranscript,
     config: &ProveConfig,
@@ -40,16 +42,14 @@ pub(crate) async fn prove<T: Vm<Binary> + Send + Sync>(
             });
     }
 
+    let is_v1_3 = tls_transcript.version() == TlsVersion::V1_3;
+
     let transcript_refs = TranscriptRefs {
         sent: prove_plaintext(
             vm,
-            keys.client_write_key,
-            keys.client_write_iv,
+            keys.sent_cipher_params(),
             transcript.sent(),
-            tls_transcript
-                .sent()
-                .iter()
-                .filter(|record| record.typ == ContentType::ApplicationData),
+            proof_records(tls_transcript.sent(), is_v1_3),
             &reveal_sent,
             &commit_sent,
         )
@@ -60,13 +60,9 @@ pub(crate) async fn prove<T: Vm<Binary> + Send + Sync>(
         })?,
         recv: prove_plaintext(
             vm,
-            keys.server_write_key,
-            keys.server_write_iv,
+            keys.recv_cipher_params(),
             transcript.received(),
-            tls_transcript
-                .recv()
-                .iter()
-                .filter(|record| record.typ == ContentType::ApplicationData),
+            proof_records(tls_transcript.recv(), is_v1_3),
             &reveal_recv,
             &commit_recv,
         )
@@ -121,4 +117,14 @@ pub(crate) async fn prove<T: Vm<Binary> + Send + Sync>(
     }
 
     Ok(output)
+}
+
+/// The records fed to the plaintext proof for one direction.
+///
+/// TLS 1.3 proves every app-epoch record (inner type via the suffix); TLS 1.2
+/// keeps only application-data records, filtering out the leading Finished.
+fn proof_records(records: &[Record], is_v1_3: bool) -> impl Iterator<Item = &Record> {
+    records
+        .iter()
+        .filter(move |record| is_v1_3 || record.typ == ContentType::ApplicationData)
 }

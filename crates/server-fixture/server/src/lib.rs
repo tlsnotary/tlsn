@@ -15,7 +15,10 @@ use futures::{AsyncRead, AsyncWrite, channel::oneshot};
 use futures_rustls::{
     TlsAcceptor,
     pki_types::{CertificateDer, PrivateKeyDer},
-    rustls::{NamedGroup, RootCertStore, ServerConfig, server::WebPkiClientVerifier},
+    rustls::{
+        NamedGroup, ServerConfig,
+        version::{TLS12, TLS13},
+    },
 };
 use hyper::{
     Request, StatusCode,
@@ -33,6 +36,10 @@ use hyper::header;
 
 use tlsn_server_fixture_certs::*;
 use tracing::info;
+
+/// Re-exported so callers can name [`bind_with_versions`]'s argument type
+/// without depending on `futures-rustls` directly.
+pub use futures_rustls::rustls::SupportedProtocolVersion;
 
 pub const DEFAULT_FIXTURE_PORT: u16 = 3000;
 
@@ -52,11 +59,19 @@ fn app(state: AppState) -> Router {
         .with_state(Arc::new(Mutex::new(state)))
 }
 
-/// Bind the server to the given socket.
+/// TLS versions the fixture server offers, in order of preference. The proxy
+/// client offers both, so the server's set drives the negotiated version.
+pub const BOTH_VERSIONS: &[&SupportedProtocolVersion] = &[&TLS13, &TLS12];
+/// Forces a 1.3 negotiation against a both-offering client.
+pub const TLS13_ONLY: &[&SupportedProtocolVersion] = &[&TLS13];
+/// Forces a 1.2 negotiation against a both-offering client.
+pub const TLS12_ONLY: &[&SupportedProtocolVersion] = &[&TLS12];
+
+/// Bind the server to the given socket, offering both TLS 1.3 and 1.2.
 pub async fn bind<T: AsyncRead + AsyncWrite + Send + Unpin + 'static>(
     socket: T,
 ) -> anyhow::Result<()> {
-    bind_with_kx_group(socket, None).await
+    bind_with_versions_and_kx_group(socket, BOTH_VERSIONS, None).await
 }
 
 /// Bind the server to the given socket, optionally restricting the key
@@ -65,30 +80,47 @@ pub async fn bind_with_kx_group<T: AsyncRead + AsyncWrite + Send + Unpin + 'stat
     socket: T,
     kx_group: Option<NamedGroup>,
 ) -> anyhow::Result<()> {
+    bind_with_versions_and_kx_group(socket, BOTH_VERSIONS, kx_group).await
+}
+
+/// Bind the server to the given socket, pinning the offered TLS protocol
+/// versions.
+///
+/// Use [`BOTH_VERSIONS`] / [`TLS13_ONLY`] / [`TLS12_ONLY`] (or any slice of
+/// [`futures_rustls::rustls::version`] constants) to control which version is
+/// negotiated when the proxy client offers both.
+pub async fn bind_with_versions<T: AsyncRead + AsyncWrite + Send + Unpin + 'static>(
+    socket: T,
+    versions: &[&'static SupportedProtocolVersion],
+) -> anyhow::Result<()> {
+    bind_with_versions_and_kx_group(socket, versions, None).await
+}
+
+async fn bind_with_versions_and_kx_group<T: AsyncRead + AsyncWrite + Send + Unpin + 'static>(
+    socket: T,
+    versions: &[&'static SupportedProtocolVersion],
+    kx_group: Option<NamedGroup>,
+) -> anyhow::Result<()> {
     let key = PrivateKeyDer::Pkcs8(SERVER_KEY_DER.into());
     let cert = CertificateDer::from(SERVER_CERT_DER);
 
-    // Set up a client certificate verifier.
-    let mut root_store = RootCertStore::empty();
-    root_store.add(CA_CERT_DER.into()).unwrap();
-    let client_cert_verifier = WebPkiClientVerifier::builder(root_store.into())
-        .allow_unauthenticated()
-        .build()
-        .unwrap();
-
+    // No TLS-layer client authentication: an optional `WebPkiClientVerifier`
+    // makes a TLS 1.3 server emit a `CertificateRequest`, which tlsn proxy mode
+    // rejects in 1.3. No test presents a client certificate, so dropping it is
+    // behavior-preserving for the existing 1.2 callers.
     let builder = match kx_group {
         Some(kx_group) => {
             let mut provider = futures_rustls::rustls::crypto::ring::default_provider();
             provider.kx_groups.retain(|group| group.name() == kx_group);
             ServerConfig::builder_with_provider(provider.into())
-                .with_safe_default_protocol_versions()
+                .with_protocol_versions(versions)
                 .unwrap()
         }
-        None => ServerConfig::builder(),
+        None => ServerConfig::builder_with_protocol_versions(versions),
     };
 
     let config = builder
-        .with_client_cert_verifier(client_cert_verifier)
+        .with_no_client_auth()
         .with_single_cert(vec![cert], key)
         .unwrap();
 
@@ -230,8 +262,10 @@ mod tests {
         body::Body,
         http::{self, Request, StatusCode},
     };
+    use futures_rustls::TlsConnector;
     use http_body_util::BodyExt;
     use serde_json::Value;
+    use tokio_util::compat::TokioAsyncReadCompatExt;
     use tower::ServiceExt;
 
     fn get_app() -> Router {
@@ -253,6 +287,65 @@ mod tests {
 
         let body = response.into_body().collect().await.unwrap().to_bytes();
         assert_eq!(&body[..], b"Hello, World!");
+    }
+
+    async fn negotiated_version(
+        versions: &'static [&'static SupportedProtocolVersion],
+    ) -> futures_rustls::rustls::ProtocolVersion {
+        let (client_socket, server_socket) = tokio::io::duplex(1 << 16);
+        let server = tokio::spawn(async move {
+            let _ = bind_with_versions(server_socket.compat(), versions).await;
+        });
+
+        let mut roots = futures_rustls::rustls::RootCertStore::empty();
+        roots
+            .add(futures_rustls::pki_types::CertificateDer::from(
+                CA_CERT_DER.to_vec(),
+            ))
+            .unwrap();
+        let config = Arc::new(
+            futures_rustls::rustls::ClientConfig::builder()
+                .with_root_certificates(roots)
+                .with_no_client_auth(),
+        );
+        let connector = TlsConnector::from(config);
+        let domain = futures_rustls::pki_types::ServerName::try_from(SERVER_DOMAIN)
+            .unwrap()
+            .to_owned();
+
+        let stream = connector
+            .connect(domain, client_socket.compat())
+            .await
+            .unwrap();
+        let version = stream.get_ref().1.protocol_version().unwrap();
+        drop(stream);
+
+        let _ = server.await;
+        version
+    }
+
+    #[tokio::test]
+    async fn bind_with_versions_tls13_only() {
+        assert_eq!(
+            negotiated_version(TLS13_ONLY).await,
+            futures_rustls::rustls::ProtocolVersion::TLSv1_3
+        );
+    }
+
+    #[tokio::test]
+    async fn bind_with_versions_tls12_only() {
+        assert_eq!(
+            negotiated_version(TLS12_ONLY).await,
+            futures_rustls::rustls::ProtocolVersion::TLSv1_2
+        );
+    }
+
+    #[tokio::test]
+    async fn bind_with_both_versions_prefers_tls13() {
+        assert_eq!(
+            negotiated_version(BOTH_VERSIONS).await,
+            futures_rustls::rustls::ProtocolVersion::TLSv1_3
+        );
     }
 
     #[tokio::test]

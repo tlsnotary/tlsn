@@ -3,7 +3,10 @@
 use serde::{Deserialize, Serialize};
 use tlsn::webpki::{CertificateDer, RootCertStore};
 
-use crate::error::{Result, SdkError};
+use crate::{
+    error::{Result, SdkError},
+    types::TlsVersion,
+};
 
 /// Protocol mode for the prover.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -56,6 +59,12 @@ pub struct ProverConfig {
     pub defer_decryption_from_start: Option<bool>,
     /// Network setting for protocol optimization.
     pub network: NetworkSetting,
+    /// TLS version the session is expected to negotiate.
+    ///
+    /// Defaults to TLS 1.2. The prover offers only this version; if the server
+    /// selects a different one, the handshake fails.
+    #[serde(default)]
+    pub tls_version: TlsVersion,
     /// Optional client authentication credentials (certificates, private key).
     pub client_auth: Option<ClientAuth>,
     /// Root certificate store for TLS server verification.
@@ -84,6 +93,7 @@ pub struct ProverConfigBuilder {
     max_recv_records_online: Option<usize>,
     defer_decryption_from_start: Option<bool>,
     network: NetworkSetting,
+    tls_version: TlsVersion,
     client_auth: Option<ClientAuth>,
     root_certs: Option<Vec<Vec<u8>>>,
     session: SessionOptions,
@@ -102,6 +112,7 @@ impl ProverConfigBuilder {
             max_recv_records_online: None,
             defer_decryption_from_start: None,
             network: NetworkSetting::Latency,
+            tls_version: TlsVersion::default(),
             client_auth: None,
             root_certs: None,
             session: SessionOptions::default(),
@@ -153,6 +164,15 @@ impl ProverConfigBuilder {
     /// Sets the network setting.
     pub fn network(mut self, value: NetworkSetting) -> Self {
         self.network = value;
+        self
+    }
+
+    /// Sets the TLS version the session is expected to negotiate.
+    ///
+    /// Defaults to TLS 1.2. The prover offers only this version; if the server
+    /// selects a different one, the handshake fails.
+    pub fn tls_version(mut self, value: TlsVersion) -> Self {
+        self.tls_version = value;
         self
     }
 
@@ -211,6 +231,7 @@ impl ProverConfigBuilder {
             max_recv_records_online: self.max_recv_records_online,
             defer_decryption_from_start: self.defer_decryption_from_start,
             network: self.network,
+            tls_version: self.tls_version,
             client_auth: self.client_auth,
             root_store,
             session: self.session,
@@ -424,6 +445,25 @@ fn build_root_store(root_certs: Option<Vec<Vec<u8>>>) -> Result<RootCertStore> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tls_version_defaults_to_v1_2() {
+        let config = ProverConfig::builder("example.com")
+            .root_certs(vec![tlsn_server_fixture_certs::CA_CERT_DER.to_vec()])
+            .build()
+            .unwrap();
+        assert_eq!(config.tls_version, TlsVersion::V1_2);
+    }
+
+    #[test]
+    fn tls_version_can_be_set() {
+        let config = ProverConfig::builder("example.com")
+            .root_certs(vec![tlsn_server_fixture_certs::CA_CERT_DER.to_vec()])
+            .tls_version(TlsVersion::V1_3)
+            .build()
+            .unwrap();
+        assert_eq!(config.tls_version, TlsVersion::V1_3);
+    }
 
     #[test]
     fn rejects_invalid_der_bytes() {

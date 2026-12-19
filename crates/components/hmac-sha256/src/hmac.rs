@@ -1,4 +1,4 @@
-//! Computation of HMAC-SHA256.
+//! HMAC-SHA256 primitive and its Normal/Reduced evaluation engines.
 //!
 //! HMAC-SHA256 is defined as
 //!
@@ -18,16 +18,18 @@
 //! * `outer_partial`   - key' xor opad
 //! * `inner_local`     - H((key' xor ipad) || m)
 
+use crate::{NetworkMode, PrfError, sha256, state_to_bytes};
+use mpz_circuits::circuits::xor;
+use mpz_core::bitvec::BitVec;
 use mpz_hash::sha256::Sha256;
 use mpz_vm_core::{
-    Vm,
+    Call, CallableExt, Vm,
     memory::{
-        Array,
-        binary::{Binary, U8},
+        Array, DecodeFutureTyped, MemoryExt, Vector, ViewExt,
+        binary::{Binary, U8, U32},
     },
 };
-
-use crate::PrfError;
+use std::sync::Arc;
 
 pub(crate) const IPAD: [u8; 64] = [0x36; 64];
 pub(crate) const OPAD: [u8; 64] = [0x5c; 64];
@@ -47,6 +49,330 @@ pub(crate) fn hmac_sha256(
     outer_partial.update(&inner_local.into());
     outer_partial.compress(vm)?;
     outer_partial.finalize(vm).map_err(PrfError::from)
+}
+
+/// Depending on the provided `mask` computes and returns `outer_partial` or
+/// `inner_partial` for HMAC-SHA256.
+///
+/// # Arguments
+///
+/// * `vm` - Virtual machine.
+/// * `key` - Key to pad and xor.
+/// * `mask`- Mask used for padding.
+pub(crate) fn compute_partial(
+    vm: &mut dyn Vm<Binary>,
+    key: Vector<U8>,
+    mask: [u8; 64],
+) -> Result<Sha256, PrfError> {
+    let xor = Arc::new(xor(8 * 64));
+
+    let additional_len = 64 - key.len();
+    let padding = vec![0_u8; additional_len];
+
+    let padding_ref: Vector<U8> = vm.alloc_vec(additional_len).map_err(PrfError::vm)?;
+    vm.mark_public(padding_ref).map_err(PrfError::vm)?;
+    vm.assign(padding_ref, padding).map_err(PrfError::vm)?;
+    vm.commit(padding_ref).map_err(PrfError::vm)?;
+
+    let mask_ref: Array<U8, 64> = vm.alloc().map_err(PrfError::vm)?;
+    vm.mark_public(mask_ref).map_err(PrfError::vm)?;
+    vm.assign(mask_ref, mask).map_err(PrfError::vm)?;
+    vm.commit(mask_ref).map_err(PrfError::vm)?;
+
+    let xor = Call::builder(xor)
+        .arg(key)
+        .arg(padding_ref)
+        .arg(mask_ref)
+        .build()
+        .map_err(PrfError::vm)?;
+    let key_padded: Vector<U8> = vm.call(xor).map_err(PrfError::vm)?;
+
+    let mut sha = Sha256::new_with_init(vm)?;
+    sha.update(&key_padded);
+    sha.compress(vm)?;
+    Ok(sha)
+}
+
+/// Computes the partial HMAC-SHA256 state from a pre-padded 64-byte key block.
+///
+/// `key_padded` must already be exactly one SHA-256 block. The HMAC `mask` is
+/// applied directly, so no length-dependent padding or curve-specific branching
+/// is needed here.
+pub(crate) fn compute_partial_padded(
+    vm: &mut dyn Vm<Binary>,
+    key_padded: Vector<U8>,
+    mask: [u8; 64],
+) -> Result<Sha256, PrfError> {
+    let mask_ref: Array<U8, 64> = vm.alloc().map_err(PrfError::vm)?;
+    vm.mark_public(mask_ref).map_err(PrfError::vm)?;
+    vm.assign(mask_ref, mask).map_err(PrfError::vm)?;
+    vm.commit(mask_ref).map_err(PrfError::vm)?;
+
+    let call = Call::builder(Arc::new(xor(8 * 64)))
+        .arg(key_padded)
+        .arg(mask_ref)
+        .build()
+        .map_err(PrfError::vm)?;
+
+    let key_masked: Vector<U8> = vm.call(call).map_err(PrfError::vm)?;
+
+    let mut sha = Sha256::new_with_init(vm)?;
+    sha.update(&key_masked);
+    sha.compress(vm)?;
+    Ok(sha)
+}
+
+/// The HMAC key material shared by one or more evaluations.
+#[derive(Debug)]
+pub(crate) enum HmacKey {
+    /// Both pad states are kept as VM references and every message is hashed
+    /// in the VM.
+    Normal { inner: Sha256, outer: Sha256 },
+    /// `inner_partial` is revealed once; `inner_local` can then be computed
+    /// locally for any public message.
+    Reduced {
+        outer: Sha256,
+        decoded: Option<[u32; 8]>,
+        decode: DecodeFutureTyped<BitVec, [u32; 8]>,
+    },
+}
+
+impl HmacKey {
+    /// Prepares a key from a secret VM array.
+    pub(crate) fn new(
+        vm: &mut dyn Vm<Binary>,
+        key: Array<U8, 32>,
+        mode: NetworkMode,
+    ) -> Result<Self, PrfError> {
+        let key: Vector<U8> = key.into();
+
+        let inner = compute_partial(vm, key, IPAD)?;
+        let outer = compute_partial(vm, key, OPAD)?;
+
+        match mode {
+            NetworkMode::Normal => Ok(HmacKey::Normal { inner, outer }),
+            NetworkMode::Reduced => {
+                let (state, _) = inner.state().expect("inner partial has state");
+                // Start the reveal immediately so it can resolve while other
+                // compressions are still in flight.
+                let decode = vm.decode(state).map_err(PrfError::vm)?;
+                Ok(HmacKey::Reduced {
+                    outer,
+                    decoded: None,
+                    decode,
+                })
+            }
+        }
+    }
+
+    pub(crate) fn decoded(&self) -> Option<[u32; 8]> {
+        match self {
+            HmacKey::Reduced { decoded, .. } => *decoded,
+            HmacKey::Normal { .. } => None,
+        }
+    }
+
+    pub(crate) fn flush(&mut self) -> Result<(), PrfError> {
+        if let HmacKey::Reduced {
+            decoded, decode, ..
+        } = self
+            && decoded.is_none()
+            && let Some(state) = decode.try_recv().map_err(PrfError::vm)?
+        {
+            *decoded = Some(state);
+        }
+
+        Ok(())
+    }
+}
+
+/// A single HMAC evaluation keyed by one of the [`HmacKey`]s.
+#[derive(Debug)]
+pub(crate) enum HmacNode {
+    Normal {
+        msg: Vector<U8>,
+        msg_value: Option<Vec<u8>>,
+        output: Array<U8, 32>,
+        done: bool,
+    },
+    Reduced {
+        key: usize,
+        msg_len: usize,
+        msg_value: Option<Vec<u8>>,
+        inner_local: Array<U8, 32>,
+        output: Array<U8, 32>,
+        done: bool,
+    },
+}
+
+impl HmacNode {
+    /// Allocates an evaluation under a prepared key.
+    pub(crate) fn new(
+        vm: &mut dyn Vm<Binary>,
+        key: &HmacKey,
+        key_idx: usize,
+        msg_len: usize,
+    ) -> Result<Self, PrfError> {
+        match key {
+            HmacKey::Normal { inner, outer } => {
+                let msg: Vector<U8> = vm.alloc_vec(msg_len).map_err(PrfError::vm)?;
+                vm.mark_public(msg).map_err(PrfError::vm)?;
+
+                // Queue the whole HMAC. `msg` is assigned on flush.
+                let mut inner = inner.clone();
+                inner.update(&msg);
+                inner.compress(vm)?;
+                let inner_local = inner.finalize(vm)?;
+                let output = hmac_sha256(vm, outer.clone(), inner_local)?;
+
+                Ok(HmacNode::Normal {
+                    msg,
+                    msg_value: None,
+                    output,
+                    done: false,
+                })
+            }
+            HmacKey::Reduced { outer, .. } => {
+                let inner_local: Array<U8, 32> = vm.alloc().map_err(PrfError::vm)?;
+                vm.mark_public(inner_local).map_err(PrfError::vm)?;
+
+                // Only the outer compression runs in the VM. `inner_local` is
+                // assigned locally on flush, once `inner_partial` is known.
+                let output = hmac_sha256(vm, outer.clone(), inner_local)?;
+
+                Ok(HmacNode::Reduced {
+                    key: key_idx,
+                    msg_len,
+                    msg_value: None,
+                    inner_local,
+                    output,
+                    done: false,
+                })
+            }
+        }
+    }
+
+    pub(crate) fn set_msg(&mut self, value: Vec<u8>) {
+        let expected = match self {
+            HmacNode::Normal { msg, .. } => msg.len(),
+            HmacNode::Reduced { msg_len, .. } => *msg_len,
+        };
+        debug_assert_eq!(value.len(), expected, "message length mismatch");
+
+        match self {
+            HmacNode::Normal { msg_value, .. } | HmacNode::Reduced { msg_value, .. } => {
+                *msg_value = Some(value);
+            }
+        }
+    }
+
+    pub(crate) fn has_msg(&self) -> bool {
+        match self {
+            HmacNode::Normal { msg_value, .. } | HmacNode::Reduced { msg_value, .. } => {
+                msg_value.is_some()
+            }
+        }
+    }
+
+    pub(crate) fn is_done(&self) -> bool {
+        match self {
+            HmacNode::Normal { done, .. } | HmacNode::Reduced { done, .. } => *done,
+        }
+    }
+
+    pub(crate) fn wants_flush(&self) -> bool {
+        self.has_msg() && !self.is_done()
+    }
+
+    pub(crate) fn output(&self) -> Array<U8, 32> {
+        match self {
+            HmacNode::Normal { output, .. } | HmacNode::Reduced { output, .. } => *output,
+        }
+    }
+
+    pub(crate) fn flush(
+        &mut self,
+        vm: &mut dyn Vm<Binary>,
+        keys: &[HmacKey],
+    ) -> Result<(), PrfError> {
+        if self.is_done() {
+            return Ok(());
+        }
+
+        match self {
+            HmacNode::Normal {
+                msg,
+                msg_value,
+                done,
+                ..
+            } => {
+                let Some(value) = msg_value.take() else {
+                    return Ok(());
+                };
+
+                vm.assign(*msg, value).map_err(PrfError::vm)?;
+                vm.commit(*msg).map_err(PrfError::vm)?;
+                *done = true;
+            }
+            HmacNode::Reduced {
+                key,
+                msg_len,
+                msg_value,
+                inner_local,
+                done,
+                ..
+            } => {
+                let Some(state) = keys[*key].decoded() else {
+                    return Ok(());
+                };
+                let Some(value) = msg_value.take() else {
+                    return Ok(());
+                };
+                debug_assert_eq!(value.len(), *msg_len);
+
+                let inner_local_value = state_to_bytes(sha256(state, 64, &value));
+                vm.assign(*inner_local, inner_local_value)
+                    .map_err(PrfError::vm)?;
+                vm.commit(*inner_local).map_err(PrfError::vm)?;
+                *done = true;
+            }
+        }
+
+        Ok(())
+    }
+}
+
+/// Computes `C(SHA256_IV, (key || 0^32) xor mask)` locally.
+pub(crate) fn local_partial(key: &[u8; 32], mask: &[u8; 64]) -> [u32; 8] {
+    let mut block = [0_u8; 64];
+    for ((byte, key), mask) in block[..32].iter_mut().zip(key).zip(&mask[..32]) {
+        *byte = key ^ mask;
+    }
+    block[32..].copy_from_slice(&mask[32..]);
+
+    compress_block(block)
+}
+
+/// Builds a [`Sha256`] positioned after one already-compressed block.
+pub(crate) fn public_state(vm: &mut dyn Vm<Binary>, state: [u32; 8]) -> Result<Sha256, PrfError> {
+    let state_ref: Array<U32, 8> = vm.alloc().map_err(PrfError::vm)?;
+    vm.mark_public(state_ref).map_err(PrfError::vm)?;
+    vm.assign(state_ref, state).map_err(PrfError::vm)?;
+    vm.commit(state_ref).map_err(PrfError::vm)?;
+
+    Ok(Sha256::new_from_state(state_ref, 1))
+}
+
+/// One SHA-256 compression of a full block starting from the IV.
+fn compress_block(block: [u8; 64]) -> [u32; 8] {
+    const SHA256_IV: [u32; 8] = [
+        0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab,
+        0x5be0cd19,
+    ];
+
+    let mut state = SHA256_IV;
+    sha2::compress256(&mut state, &[block.into()]);
+    state
 }
 
 #[cfg(test)]

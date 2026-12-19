@@ -9,7 +9,7 @@ use tls_core::{
     msgs::{
         enums::{
             AlertDescription, CipherSuite, Compression, ContentType, ECPointFormat, ExtensionType,
-            HandshakeType, PSKKeyExchangeMode, ProtocolVersion, SignatureScheme,
+            HandshakeType, ProtocolVersion, SignatureScheme,
         },
         handshake::{
             CertificateStatusRequest, ClientExtension, ClientHelloPayload, ConvertProtocolNameList,
@@ -49,10 +49,10 @@ pub(super) async fn start_handshake(
     let session_id = SessionID::random()?;
 
     let support_tls13 = config.supports_version(ProtocolVersion::TLSv1_3);
-    let key_share = if support_tls13 {
-        Some(cx.backend.client_key_share()?)
+    let key_shares = if support_tls13 {
+        cx.backend.client_key_shares()?
     } else {
-        None
+        Vec::new()
     };
 
     let random = cx.backend.client_random()?;
@@ -69,7 +69,7 @@ pub(super) async fn start_handshake(
         session_id,
         None,
         server_name,
-        key_share,
+        key_shares,
         may_send_sct_list,
         None,
     )
@@ -82,7 +82,7 @@ struct ExpectServerHello {
     random: Random,
     transcript_buffer: HandshakeHashBuffer,
     hello: ClientHelloDetails,
-    offered_key_share: Option<PublicKey>,
+    offered_key_shares: Vec<PublicKey>,
     session_id: SessionID,
     sent_tls13_fake_ccs: bool,
     suite: Option<SupportedCipherSuite>,
@@ -103,7 +103,7 @@ async fn emit_client_hello_for_retry(
     session_id: SessionID,
     retryreq: Option<&HelloRetryRequest>,
     server_name: ServerName,
-    key_share: Option<PublicKey>,
+    key_shares: Vec<PublicKey>,
     may_send_sct_list: bool,
     suite: Option<SupportedCipherSuite>,
 ) -> Result<NextState, Error> {
@@ -122,15 +122,37 @@ async fn emit_client_hello_for_retry(
     // Unreachable: the versions are fixed in `ClientConfig::new`.
     assert!(!supported_versions.is_empty());
 
+    // The TLS 1.3 certificate binding only models these CertificateVerify
+    // signature schemes, so offer nothing else when TLS 1.3 is the only
+    // version.
+    let mut sig_algs = config.verifier.supported_verify_schemes();
+    if support_tls13 && !support_tls12 {
+        sig_algs.retain(|alg| {
+            matches!(
+                alg,
+                SignatureScheme::ECDSA_NISTP256_SHA256
+                    | SignatureScheme::ECDSA_NISTP384_SHA384
+                    | SignatureScheme::RSA_PSS_SHA256
+            )
+        });
+    }
+
     let mut exts = vec![
         ClientExtension::SupportedVersions(supported_versions),
-        ClientExtension::ECPointFormats(ECPointFormatList::supported()),
         ClientExtension::NamedGroups(cx.backend.curves().map(named_group_from_curve).collect()),
-        ClientExtension::SignatureAlgorithms(config.verifier.supported_verify_schemes()),
+        ClientExtension::SignatureAlgorithms(sig_algs),
         // The extended master secret extension is not supported by the MPC
         // backend.
         ClientExtension::CertificateStatusRequest(CertificateStatusRequest::build_ocsp()),
     ];
+
+    // TLS 1.2 servers still require the uncompressed ECPointFormat extension.
+    // TLS 1.3 does not use point-format negotiation.
+    if support_tls12 {
+        exts.push(ClientExtension::ECPointFormats(
+            ECPointFormatList::supported(),
+        ));
+    }
 
     if let (Some(sni_name), true) = (server_name.for_sni(), config.enable_sni) {
         exts.push(ClientExtension::make_sni(sni_name));
@@ -140,21 +162,20 @@ async fn emit_client_hello_for_retry(
         exts.push(ClientExtension::SignedCertificateTimestampRequest);
     }
 
-    if let Some(key_share) = &key_share {
+    if !key_shares.is_empty() {
         debug_assert!(support_tls13);
-        exts.push(ClientExtension::KeyShare(vec![key_share.clone().into()]));
+        exts.push(ClientExtension::KeyShare(
+            key_shares.iter().cloned().map(Into::into).collect(),
+        ));
     }
 
     if let Some(cookie) = retryreq.and_then(HelloRetryRequest::get_cookie) {
         exts.push(ClientExtension::Cookie(cookie.clone()));
     }
 
-    if support_tls13 {
-        // We could support PSK_KE here too. Such connections don't
-        // have forward secrecy, and are similar to TLS1.2 resumption.
-        let psk_modes = vec![PSKKeyExchangeMode::PSK_DHE_KE];
-        exts.push(ClientExtension::PresharedKeyModes(psk_modes));
-    }
+    // Session resumption is not supported, so do not advertise
+    // PSK key exchange modes. This also prevents servers from sending
+    // post-handshake NewSessionTicket records.
 
     if !config.alpn_protocols.is_empty() {
         exts.push(ClientExtension::Protocols(ProtocolNameList::from_slices(
@@ -198,8 +219,8 @@ async fn emit_client_hello_for_retry(
     };
 
     if retryreq.is_some() {
-        // send dummy CCS to fool middleboxes prior
-        // to second client hello
+        // TLS 1.3 compatibility CCS: a dummy ChangeCipherSpec before the
+        // second ClientHello keeps middleboxes from rejecting the handshake.
         tls13::emit_fake_ccs(&mut sent_tls13_fake_ccs, cx).await?;
     }
 
@@ -214,7 +235,7 @@ async fn emit_client_hello_for_retry(
         random,
         transcript_buffer,
         hello,
-        offered_key_share: key_share,
+        offered_key_shares: key_shares,
         session_id,
         sent_tls13_fake_ccs,
         suite,
@@ -321,7 +342,7 @@ impl State for ExpectServerHello {
             ));
         }
 
-        cx.negotiated_version = Some(version);
+        cx.set_negotiated_version(version)?;
 
         // Extract ALPN protocol
         if !cx.is_tls13() {
@@ -386,8 +407,8 @@ impl State for ExpectServerHello {
                     self.server_name,
                     transcript,
                     self.hello,
-                    // We always send a key share when TLS 1.3 is enabled.
-                    self.offered_key_share.unwrap(),
+                    // We always send at least one key share when TLS 1.3 is enabled.
+                    self.offered_key_shares,
                     self.sent_tls13_fake_ccs,
                 )
                 .await
@@ -428,12 +449,15 @@ impl ExpectServerHelloOrHelloRetryRequest {
         let cookie = hrr.get_cookie();
         let req_group = hrr.get_requested_key_share_group();
 
-        // We always send a key share when TLS 1.3 is enabled.
-        let offered_key_share = self.next.offered_key_share.unwrap();
+        // We always send at least one key share when TLS 1.3 is enabled.
+        let offered_key_shares = self.next.offered_key_shares;
 
         // A retry request is illegal if it contains no cookie and asks for
-        // retry of a group we already sent.
-        if cookie.is_none() && req_group == Some(offered_key_share.group) {
+        // retry of a group we already sent a key share for.
+        if cookie.is_none()
+            && req_group
+                .is_some_and(|group| offered_key_shares.iter().any(|share| share.group == group))
+        {
             return Err(cx
                 .illegal_param("server requested hrr with our group")
                 .await?);
@@ -474,7 +498,7 @@ impl ExpectServerHelloOrHelloRetryRequest {
         // Or asks us to talk a protocol we didn't offer, or doesn't support HRR at all.
         match hrr.get_supported_versions() {
             Some(ProtocolVersion::TLSv1_3) => {
-                cx.negotiated_version = Some(ProtocolVersion::TLSv1_3);
+                cx.set_negotiated_version(ProtocolVersion::TLSv1_3)?;
             }
             _ => {
                 return Err(cx
@@ -504,15 +528,14 @@ impl ExpectServerHelloOrHelloRetryRequest {
 
         let may_send_sct_list = self.next.hello.server_may_send_sct_list();
 
-        let key_share = match req_group {
-            Some(group) if group != offered_key_share.group => {
-                // For now we do not support changing group after starting hs
-                return Err(cx
-                    .illegal_param("server requested hrr with bad group")
-                    .await?);
-            }
-            _ => offered_key_share,
-        };
+        if let Some(group) = req_group
+            && !offered_key_shares.iter().any(|share| share.group == group)
+        {
+            // For now we do not support changing group after starting hs.
+            return Err(cx
+                .illegal_param("server requested hrr with bad group")
+                .await?);
+        }
 
         emit_client_hello_for_retry(
             self.next.config,
@@ -524,7 +547,7 @@ impl ExpectServerHelloOrHelloRetryRequest {
             self.next.session_id,
             Some(hrr),
             self.next.server_name,
-            Some(key_share),
+            offered_key_shares,
             may_send_sct_list,
             Some(cs),
         )
@@ -648,5 +671,74 @@ impl ClientAuthDetails {
 
         debug!("Client auth requested but no cert/sigscheme available");
         Self::Empty { auth_context_tls13 }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tls_core::msgs::{enums::ExtensionType, handshake::ServerExtension};
+
+    #[test]
+    fn client_hello_details_track_requested_sct_extension() {
+        let mut details = ClientHelloDetails::new();
+        assert!(!details.server_may_send_sct_list());
+        details.sent_extensions.push(ExtensionType::SCT);
+        assert!(details.server_may_send_sct_list());
+    }
+
+    #[test]
+    fn client_hello_details_detect_unsolicited_extensions() {
+        let mut details = ClientHelloDetails::new();
+        let received = [ServerExtension::SessionTicketAck];
+
+        // Not offered by the client and not explicitly allowed.
+        assert!(details.server_sent_unsolicited_extensions(&received, &[]));
+        // Explicitly allowed unsolicited extensions are ignored.
+        assert!(
+            !details.server_sent_unsolicited_extensions(&received, &[ExtensionType::SessionTicket])
+        );
+        // Extensions the client actually offered are accepted.
+        details.sent_extensions.push(ExtensionType::SessionTicket);
+        assert!(!details.server_sent_unsolicited_extensions(&received, &[]));
+    }
+
+    struct NoClientCert;
+
+    impl ResolvesClientCert for NoClientCert {
+        fn resolve(
+            &self,
+            _acceptable_issuers: &[&[u8]],
+            _sigschemes: &[SignatureScheme],
+        ) -> Option<Arc<sign::CertifiedKey>> {
+            None
+        }
+
+        fn has_certs(&self) -> bool {
+            false
+        }
+    }
+
+    #[test]
+    fn client_auth_resolve_without_certs_returns_empty_with_context() {
+        let context = vec![1, 2, 3];
+        match ClientAuthDetails::resolve(
+            &NoClientCert,
+            None,
+            &[SignatureScheme::ECDSA_NISTP256_SHA256],
+            Some(context.clone()),
+        ) {
+            ClientAuthDetails::Empty { auth_context_tls13 } => {
+                assert_eq!(auth_context_tls13, Some(context));
+            }
+            ClientAuthDetails::Verify { .. } => panic!("expected empty client auth"),
+        }
+
+        match ClientAuthDetails::resolve(&NoClientCert, None, &[], None) {
+            ClientAuthDetails::Empty { auth_context_tls13 } => {
+                assert_eq!(auth_context_tls13, None);
+            }
+            ClientAuthDetails::Verify { .. } => panic!("expected empty client auth"),
+        }
     }
 }

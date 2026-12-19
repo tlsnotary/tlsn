@@ -1,4 +1,7 @@
-use crate::{session::SessionOptions, types::NetworkSetting};
+use crate::{
+    session::SessionOptions,
+    types::{NetworkSetting, TlsVersion},
+};
 use serde::Deserialize;
 use tsify::Tsify;
 
@@ -22,6 +25,12 @@ pub struct ProverConfig {
     pub max_recv_records_online: Option<usize>,
     pub defer_decryption_from_start: Option<bool>,
     pub network: NetworkSetting,
+    /// TLS version the session is expected to negotiate.
+    ///
+    /// Defaults to TLS 1.2 when omitted. The prover offers only this version;
+    /// if the server selects a different one, the handshake fails.
+    #[serde(default)]
+    pub tls_version: Option<TlsVersion>,
     pub client_auth: Option<(Vec<Vec<u8>>, Vec<u8>)>,
     /// Custom root certificates (DER-encoded) for TLS server verification.
     ///
