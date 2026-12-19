@@ -1,11 +1,25 @@
 //! MPC-TLS commitment protocol configuration.
 
+use std::time::Duration;
+
 use serde::{Deserialize, Serialize};
 
-use crate::config::curve::Curves;
+use crate::{config::curve::Curves, connection::TlsVersion};
 
 // Default is 32 bytes to decrypt the TLS protocol messages.
 const DEFAULT_MAX_RECV_ONLINE: usize = 32;
+
+/// Default time to wait for the TLS 1.3 server handshake flight after the first
+/// encrypted record arrives.
+///
+/// The prover must commit to the server flight before revealing secrets, but no
+/// record-boundary heuristic is reliable: the whole flight can arrive in one
+/// record. This timeout is the heuristic we use instead.
+const DEFAULT_HANDSHAKE_FLIGHT_TIMEOUT: Duration = Duration::from_millis(50);
+
+fn default_handshake_flight_timeout() -> Duration {
+    DEFAULT_HANDSHAKE_FLIGHT_TIMEOUT
+}
 
 /// MPC-TLS commitment protocol configuration.
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -28,6 +42,21 @@ pub struct MpcTlsConfig {
     defer_decryption_from_start: bool,
     /// Network settings.
     network: NetworkSetting,
+    /// TLS version the session is expected to negotiate.
+    ///
+    /// The MPC record layer is configured for this version up front and the
+    /// client offers only this version. If the server selects a different
+    /// version, the handshake fails with a protocol error. Defaults to TLS
+    /// 1.2.
+    #[serde(default)]
+    tls_version: TlsVersion,
+    /// How long to wait for the TLS 1.3 server handshake flight after the
+    /// first encrypted record arrives, before forcing the buffered flight to
+    /// be committed.
+    ///
+    /// Defaults to 50 ms.
+    #[serde(default = "default_handshake_flight_timeout")]
+    handshake_flight_timeout: Duration,
     /// Curves enabled for the key exchange.
     curves: Curves,
 }
@@ -76,6 +105,17 @@ impl MpcTlsConfig {
         self.network
     }
 
+    /// Returns the TLS version the session is expected to negotiate.
+    pub fn tls_version(&self) -> TlsVersion {
+        self.tls_version
+    }
+
+    /// Returns how long to wait for the TLS 1.3 server handshake flight after
+    /// the first encrypted record arrives.
+    pub fn handshake_flight_timeout(&self) -> Duration {
+        self.handshake_flight_timeout
+    }
+
     /// Returns the curves enabled for the key exchange.
     pub fn curves(&self) -> Curves {
         self.curves
@@ -115,6 +155,8 @@ pub struct MpcTlsConfigBuilder {
     max_recv_records_online: Option<usize>,
     defer_decryption_from_start: Option<bool>,
     network: Option<NetworkSetting>,
+    tls_version: Option<TlsVersion>,
+    handshake_flight_timeout: Option<Duration>,
     curves: Option<Curves>,
 }
 
@@ -163,6 +205,26 @@ impl MpcTlsConfigBuilder {
         self
     }
 
+    /// Sets the TLS version the session is expected to negotiate.
+    ///
+    /// The record layer is configured for the selected version up front and
+    /// the client offers only that version. If the server selects a different
+    /// version, the handshake fails with a protocol error.
+    pub fn tls_version(mut self, tls_version: TlsVersion) -> Self {
+        self.tls_version = Some(tls_version);
+        self
+    }
+
+    /// Sets how long to wait for the TLS 1.3 server handshake flight after the
+    /// first encrypted record arrives, before forcing the buffered flight to
+    /// be committed.
+    ///
+    /// Defaults to 50 ms.
+    pub fn handshake_flight_timeout(mut self, timeout: Duration) -> Self {
+        self.handshake_flight_timeout = Some(timeout);
+        self
+    }
+
     /// Sets the curves enabled for the key exchange.
     ///
     /// Defaults to all supported curves. At least one curve must be enabled.
@@ -181,6 +243,8 @@ impl MpcTlsConfigBuilder {
             max_recv_records_online,
             defer_decryption_from_start,
             network,
+            tls_version,
+            handshake_flight_timeout,
             curves,
         } = self;
 
@@ -195,6 +259,9 @@ impl MpcTlsConfigBuilder {
 
         let defer_decryption_from_start = defer_decryption_from_start.unwrap_or(true);
         let network = network.unwrap_or_default();
+        let tls_version = tls_version.unwrap_or_default();
+        let handshake_flight_timeout =
+            handshake_flight_timeout.unwrap_or(DEFAULT_HANDSHAKE_FLIGHT_TIMEOUT);
         let curves = curves.unwrap_or_default();
 
         validate(MpcTlsConfig {
@@ -205,6 +272,8 @@ impl MpcTlsConfigBuilder {
             max_recv_records_online,
             defer_decryption_from_start,
             network,
+            tls_version,
+            handshake_flight_timeout,
             curves,
         })
     }
@@ -251,6 +320,10 @@ mod unchecked {
         defer_decryption_from_start: bool,
         network: NetworkSetting,
         #[serde(default)]
+        tls_version: TlsVersion,
+        #[serde(default = "default_handshake_flight_timeout")]
+        handshake_flight_timeout: Duration,
+        #[serde(default)]
         curves: Curves,
     }
 
@@ -266,6 +339,8 @@ mod unchecked {
                 max_recv_records_online: value.max_recv_records_online,
                 defer_decryption_from_start: value.defer_decryption_from_start,
                 network: value.network,
+                tls_version: value.tls_version,
+                handshake_flight_timeout: value.handshake_flight_timeout,
                 curves: value.curves,
             })
         }

@@ -178,3 +178,72 @@ fn convert_verifier_output(output: tlsn_sdk_core::VerifierOutput) -> VerifierOut
         }),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{VerifierConfig, convert_verifier_config, convert_verifier_output};
+    use crate::session::SessionOptions;
+    use crate::types::TlsVersion;
+    use tlsn_sdk_core::{
+        ConnectionInfo, PartialTranscript as CorePartialTranscript, TlsVersion as CoreTlsVersion,
+        TranscriptLength, VerifierOutput as CoreVerifierOutput,
+    };
+    use wasm_bindgen_test::wasm_bindgen_test;
+
+    #[wasm_bindgen_test]
+    fn converts_verifier_config() {
+        let config = VerifierConfig {
+            max_sent_data: 1024,
+            max_recv_data: 2048,
+            max_sent_records: Some(3),
+            max_recv_records_online: Some(4),
+            root_certs: None,
+            session: SessionOptions {
+                max_num_streams: Some(2048),
+                ..Default::default()
+            },
+        };
+
+        let core = convert_verifier_config(config).unwrap();
+        assert_eq!(core.max_sent_data, 1024);
+        assert_eq!(core.max_recv_data, 2048);
+        assert_eq!(core.max_sent_records, Some(3));
+        assert_eq!(core.max_recv_records_online, Some(4));
+        assert_eq!(core.session.max_num_streams, Some(2048));
+    }
+
+    #[wasm_bindgen_test]
+    fn converts_verifier_output_for_both_tls_versions() {
+        for (core_version, expected) in [
+            (CoreTlsVersion::V1_2, TlsVersion::V1_2),
+            (CoreTlsVersion::V1_3, TlsVersion::V1_3),
+        ] {
+            let output = convert_verifier_output(CoreVerifierOutput {
+                server_name: Some("example.com".to_string()),
+                connection_info: ConnectionInfo {
+                    time: 42,
+                    version: core_version,
+                    transcript_length: TranscriptLength { sent: 5, recv: 6 },
+                },
+                transcript: Some(CorePartialTranscript {
+                    sent: vec![1, 2],
+                    sent_authed: vec![0..1],
+                    recv: vec![3, 4],
+                    recv_authed: vec![1..2],
+                }),
+            });
+
+            assert_eq!(output.server_name.as_deref(), Some("example.com"));
+            assert_eq!(output.connection_info.time, 42);
+            assert_eq!(output.connection_info.version, expected);
+            assert_eq!(output.connection_info.transcript_length.sent, 5);
+            assert_eq!(output.connection_info.transcript_length.recv, 6);
+
+            let transcript = output.transcript.expect("transcript should be set");
+            assert_eq!(transcript.sent, vec![1, 2]);
+            assert_eq!(transcript.sent_authed, vec![0..1]);
+            assert_eq!(transcript.recv, vec![3, 4]);
+            assert_eq!(transcript.recv_authed, vec![1..2]);
+        }
+    }
+}

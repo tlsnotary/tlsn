@@ -8,6 +8,7 @@ use std::{
     convert::TryFrom,
     fmt, io, mem,
     ops::{Deref, DerefMut},
+    time::Duration,
 };
 use tls_core::{
     msgs::{
@@ -22,6 +23,7 @@ use tls_core::{
     },
     suites::SupportedCipherSuite,
 };
+use tlsn_core::connection::TlsVersion;
 use tracing::{debug, error, trace, warn};
 
 /// Values of this structure are returned from
@@ -103,9 +105,30 @@ impl ClientConnection {
         self.common_state.received_plaintext.read(buf)
     }
 
-    /// Returns whether the MPC record layer has no buffered records.
+    /// Returns whether there is no buffered TLS data.
     pub fn is_empty(&self) -> bool {
         self.common_state.backend.is_empty()
+    }
+
+    /// Returns whether the TLS 1.3 server handshake flight has started arriving
+    /// and has not yet been committed.
+    pub fn handshake_flight_started(&self) -> bool {
+        self.common_state.backend.handshake_flight_started()
+    }
+
+    /// Returns how long to wait for the TLS 1.3 server handshake flight after
+    /// the first encrypted record arrives.
+    pub fn handshake_flight_timeout(&self) -> Duration {
+        self.common_state.backend.handshake_flight_timeout()
+    }
+
+    /// Forces the buffered TLS 1.3 server flight to be committed and decrypted.
+    pub async fn force_finish_handshake_flight(&mut self) -> Result<(), Error> {
+        self.common_state
+            .backend
+            .force_finish_handshake_flight()
+            .await?;
+        Ok(())
     }
 
     /// Returns whether the peer has sent a `close_notify` alert.
@@ -128,6 +151,17 @@ impl ClientConnection {
 
     /// Signals that the server has closed the connection.
     pub async fn server_closed(&mut self) -> Result<(), Error> {
+        if self.common_state.expects_tls13() {
+            let mut sent = std::mem::take(&mut self.common_state.tls13_sent_raw);
+            if let Some(len) = self.common_state.tls13_sent_handshake_len {
+                sent.truncate(len);
+            }
+            let server_hello = std::mem::take(&mut self.common_state.tls13_server_hello_raw);
+            self.common_state
+                .backend
+                .set_tls13_handshake_raw(sent, server_hello);
+        }
+
         self.common_state.backend.close_connection().await?;
         Ok(())
     }
@@ -136,10 +170,20 @@ impl ClientConnection {
         &mut self,
         msg: OpaqueMessage,
     ) -> Result<Option<PlainMessage>, Error> {
+        // Retain plaintext handshake records for TLS 1.3 verifier replay.
+        if !self.common_state.decrypting
+            && msg.typ == ContentType::Handshake
+            && self.common_state.expects_tls13()
+        {
+            self.common_state
+                .tls13_server_hello_raw
+                .extend_from_slice(&msg.clone().encode());
+        }
+
         // Drop CCS messages during handshake in TLS1.3
         if msg.typ == ContentType::ChangeCipherSpec
             && !self.common_state.may_receive_application_data
-            && self.common_state.is_tls13()
+            && self.common_state.expects_tls13()
         {
             if !is_valid_ccs(&msg)
                 || self.common_state.received_middlebox_ccs > TLS13_MAX_DROPPED_CCS
@@ -250,6 +294,7 @@ impl ClientConnection {
                 }
             }
         }
+
         self.backend.flush().await?;
 
         // Process pending decrypted messages.
@@ -332,12 +377,18 @@ impl DerefMut for ClientConnection {
 
 /// Connection state.
 pub struct CommonState {
+    /// Version the prover configured and the record layer was allocated for.
+    expected_version: TlsVersion,
+    /// Version selected by the ServerHello; must equal `expected_version`.
     pub(crate) negotiated_version: Option<ProtocolVersion>,
     pub(crate) backend: MpcTlsLeader,
-    /// Whether outgoing records are encrypted, activated by the CCS we send.
+    /// Whether outgoing records are encrypted. Enabled at the version-specific
+    /// point where the handshake keys become active: after sending CCS in
+    /// TLS 1.2, or after ServerHello/key setup in TLS 1.3.
     encrypting: bool,
-    /// Whether incoming records are decrypted, activated by the CCS the
-    /// server sends.
+    /// Whether incoming records are decrypted. Enabled at the version-specific
+    /// point where the handshake keys become active: after receiving CCS in
+    /// TLS 1.2, or after ServerHello/key setup in TLS 1.3.
     decrypting: bool,
     pub(crate) suite: Option<SupportedCipherSuite>,
     pub(crate) alpn_protocol: Option<Vec<u8>>,
@@ -352,14 +403,24 @@ pub struct CommonState {
     received_plaintext: ChunkVecBuffer,
     sendable_plaintext: ChunkVecBuffer,
     pub(crate) sendable_tls: ChunkVecBuffer,
+    /// Raw handshake-epoch records sent by the client (TLS 1.3), retained only
+    /// up to and including the client Finished.
+    tls13_sent_raw: Vec<u8>,
+    /// Length of `tls13_sent_raw` once the handshake epoch ends. Application
+    /// records are still forwarded but are not retained.
+    tls13_sent_handshake_len: Option<usize>,
+    /// Raw plaintext ServerHello record (TLS 1.3).
+    tls13_server_hello_raw: Vec<u8>,
 }
 
 impl CommonState {
     pub(crate) fn new(
         max_fragment_size: Option<usize>,
         backend: MpcTlsLeader,
+        expected_version: TlsVersion,
     ) -> Result<Self, Error> {
         Ok(Self {
+            expected_version,
             negotiated_version: None,
             backend,
             encrypting: false,
@@ -377,6 +438,9 @@ impl CommonState {
             received_plaintext: ChunkVecBuffer::new(Some(0)),
             sendable_plaintext: ChunkVecBuffer::new(Some(DEFAULT_BUFFER_LIMIT)),
             sendable_tls: ChunkVecBuffer::new(Some(DEFAULT_BUFFER_LIMIT)),
+            tls13_sent_raw: Vec::new(),
+            tls13_sent_handshake_len: None,
+            tls13_server_hello_raw: Vec::new(),
         })
     }
 
@@ -410,6 +474,33 @@ impl CommonState {
 
     pub(crate) fn is_tls13(&self) -> bool {
         matches!(self.negotiated_version, Some(ProtocolVersion::TLSv1_3))
+    }
+
+    /// Whether the connection is expected to use TLS 1.3.
+    fn expects_tls13(&self) -> bool {
+        self.expected_version == TlsVersion::V1_3
+    }
+
+    /// Returns the protocol version the connection is configured for.
+    fn expected_protocol_version(&self) -> ProtocolVersion {
+        match self.expected_version {
+            TlsVersion::V1_2 => ProtocolVersion::TLSv1_2,
+            TlsVersion::V1_3 => ProtocolVersion::TLSv1_3,
+        }
+    }
+
+    /// Records the version selected in the ServerHello.
+    ///
+    /// The client offers exactly one version, so the server must select it.
+    pub(crate) fn set_negotiated_version(&mut self, version: ProtocolVersion) -> Result<(), Error> {
+        if version != self.expected_protocol_version() {
+            return Err(Error::PeerIncompatibleError(format!(
+                "server selected {version:?}, expected {:?}",
+                self.expected_version
+            )));
+        }
+        self.negotiated_version = Some(version);
+        Ok(())
     }
 
     async fn process_main_protocol(
@@ -465,14 +556,20 @@ impl CommonState {
         Ok(Error::PeerMisbehavedError(why.to_string()))
     }
 
-    /// Starts encrypting outgoing records. Called when we send our
-    /// ChangeCipherSpec.
+    /// Starts encrypting outgoing records.
+    ///
+    /// Called at the version-specific point where the handshake keys become
+    /// active: after sending CCS in TLS 1.2, or after ServerHello/key setup in
+    /// TLS 1.3.
     pub(crate) fn start_encrypting(&mut self) {
         self.encrypting = true;
     }
 
-    /// Starts decrypting incoming records. Called when the server's
-    /// ChangeCipherSpec is received.
+    /// Starts decrypting incoming records.
+    ///
+    /// Called at the version-specific point where the handshake keys become
+    /// active: after receiving CCS in TLS 1.2, or after ServerHello/key setup
+    /// in TLS 1.3.
     pub(crate) fn start_decrypting(&mut self) {
         self.decrypting = true;
     }
@@ -546,6 +643,17 @@ impl CommonState {
     pub(crate) async fn start_traffic(&mut self) -> Result<(), Error> {
         self.may_receive_application_data = true;
         self.backend.start_traffic().await?;
+
+        // TLS 1.3: flush the client Finished before any application data and
+        // freeze the verifier-replay buffer at that boundary. The records still
+        // reach `sendable_tls`; they are just not retained for `Tls13Close`.
+        if self.expects_tls13() && self.tls13_sent_handshake_len.is_none() {
+            while let Some(msg) = self.backend.next_outgoing()? {
+                self.queue_tls_message(msg);
+            }
+            self.tls13_sent_handshake_len = Some(self.tls13_sent_raw.len());
+        }
+
         self.start_outgoing_traffic().await
     }
 
@@ -564,7 +672,16 @@ impl CommonState {
 
     // Put m into sendable_tls for writing.
     pub(crate) fn queue_tls_message(&mut self, m: OpaqueMessage) {
-        self.sendable_tls.append(m.encode());
+        let encoded = m.encode();
+
+        // Retain outgoing records for TLS 1.3 verifier replay, but only the
+        // handshake prefix the verifier replays (ClientHello..client Finished).
+        // Application records are still forwarded but are not retained.
+        if self.expects_tls13() && self.tls13_sent_handshake_len.is_none() {
+            self.tls13_sent_raw.extend_from_slice(&encoded);
+        }
+
+        self.sendable_tls.append(encoded);
     }
 
     /// Send a raw TLS message, fragmenting it if needed.

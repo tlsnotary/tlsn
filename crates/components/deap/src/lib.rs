@@ -693,6 +693,22 @@ mod tests {
 
     // Tests that the leader can not use different inputs in each VM without
     // detection by the follower.
+    #[test]
+    fn test_deap_translate_and_into_inner() {
+        use mpz_vm_core::memory::ToRaw;
+
+        let mut deap = Deap::new(Role::Leader, IdealVm::new(), IdealVm::new());
+        let value: Array<U8, 16> = deap.alloc().unwrap();
+
+        let translated = deap.translate(value).unwrap();
+        assert_eq!(translated.to_raw().len(), value.to_raw().len());
+
+        // The translated handle is allocated in the ZK VM.
+        let (mpc, zk) = deap.into_inner();
+        assert!(zk.is_alloc_raw(translated.to_raw()));
+        assert!(mpc.is_alloc_raw(value.to_raw()));
+    }
+
     #[tokio::test]
     async fn test_malicious() {
         let (mut ctx_a, mut ctx_b) = test_st_context(8);

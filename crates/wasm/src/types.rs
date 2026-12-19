@@ -63,7 +63,7 @@ pub struct HttpResponse {
 }
 
 /// TLS version.
-#[derive(Debug, Tsify, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Tsify, Serialize, Deserialize)]
 pub enum TlsVersion {
     /// TLS 1.2.
     V1_2,

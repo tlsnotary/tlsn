@@ -12,8 +12,10 @@ use crate::{
 use futures::FutureExt;
 use mpz_common::Context;
 use rustls::{
-    CipherSuite, ClientConnection, NamedGroup, RootCertStore, SupportedCipherSuite,
-    client::Resumption, crypto::CryptoProvider,
+    CipherSuite, ClientConnection, NamedGroup, RootCertStore, SignatureScheme,
+    SupportedCipherSuite,
+    client::Resumption,
+    crypto::{CryptoProvider, WebPkiSupportedAlgorithms},
 };
 use rustls_pki_types::{CertificateDer, PrivateKeyDer};
 use std::{
@@ -23,12 +25,14 @@ use std::{
     task::Poll,
 };
 use tls_core::dns::ServerName;
-use tlsn_core::config::tls::TlsClientConfig;
+use tlsn_core::{config::tls::TlsClientConfig, connection::TlsVersion};
 use tracing::{debug, trace};
 use webpki::anchor_from_trusted_cert;
 
-mod keylog;
-use keylog::MasterSecretLog;
+mod capture;
+pub(crate) mod keylog;
+use capture::{CaptureLease, CapturePool};
+use keylog::SecretLog;
 
 const ALLOWED_GROUPS: &[NamedGroup] = &[NamedGroup::secp256r1];
 const ALLOWED_SUITES: &[CipherSuite] = &[
@@ -36,11 +40,54 @@ const ALLOWED_SUITES: &[CipherSuite] = &[
     CipherSuite::TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256,
 ];
 
+/// Signature schemes the TLS 1.3 proxy client advertises and accepts.
+///
+/// The tlsn TLS 1.3 finalize path only understands `ecdsa_secp256r1_sha256`,
+/// `ecdsa_secp384r1_sha384`, and `rsa_pss_rsae_sha256` signatures. Restricting
+/// the offered schemes (`mapping`) to these forces an RSA-cert server to sign
+/// with `rsa_pss_rsae_sha256` rather than a variant the builder would reject.
+/// `all` additionally keeps the RSA-PKCS#1-SHA* algorithms so the certificate
+/// chain (which verifies off `all`, not `mapping`) still validates.
+///
+/// This is only installed for TLS 1.3; TLS 1.2 keeps the default provider's
+/// algorithms, as its finalize path still supports them.
+static PROXY_SIG_ALGS: WebPkiSupportedAlgorithms = WebPkiSupportedAlgorithms {
+    all: &[
+        webpki::ring::ECDSA_P256_SHA256,
+        webpki::ring::ECDSA_P256_SHA384,
+        webpki::ring::ECDSA_P384_SHA256,
+        webpki::ring::ECDSA_P384_SHA384,
+        webpki::ring::RSA_PSS_2048_8192_SHA256_LEGACY_KEY,
+        webpki::ring::RSA_PSS_2048_8192_SHA384_LEGACY_KEY,
+        webpki::ring::RSA_PSS_2048_8192_SHA512_LEGACY_KEY,
+        webpki::ring::RSA_PKCS1_2048_8192_SHA256,
+        webpki::ring::RSA_PKCS1_2048_8192_SHA384,
+        webpki::ring::RSA_PKCS1_2048_8192_SHA512,
+    ],
+    mapping: &[
+        (
+            SignatureScheme::ECDSA_NISTP256_SHA256,
+            &[webpki::ring::ECDSA_P256_SHA256],
+        ),
+        (
+            SignatureScheme::ECDSA_NISTP384_SHA384,
+            &[webpki::ring::ECDSA_P384_SHA384],
+        ),
+        (
+            SignatureScheme::RSA_PSS_SHA256,
+            &[webpki::ring::RSA_PSS_2048_8192_SHA256_LEGACY_KEY],
+        ),
+    ],
+};
+
 pub(crate) struct ProxyTlsClient {
     /// TLS client connection state machine.
     conn: ClientConnection,
-    /// Master secret captured during the handshake for finalization.
-    ms_log: Arc<MasterSecretLog>,
+    /// Secrets captured during the handshake for finalization.
+    secret_log: Arc<SecretLog>,
+    // Returns the leaked capturing TLS 1.3 suite to the pool when this client is
+    // dropped, so the leak stays bounded by peak concurrency.
+    _capture_lease: CaptureLease,
     /// Connection timestamp, set when the handshake completes.
     time: Option<u64>,
     /// Captured TLS and application traffic for the transcript.
@@ -84,6 +131,7 @@ impl ProxyTlsClient {
         prover: Box<ProxyProver>,
         config: &TlsClientConfig,
         server_name: ServerName,
+        tls_version: TlsVersion,
     ) -> Result<Self, TlsnError> {
         let provider = rustls::crypto::ring::default_provider();
 
@@ -93,7 +141,7 @@ impl ProxyTlsClient {
             .filter(|g| ALLOWED_GROUPS.contains(&g.name()))
             .copied()
             .collect();
-        let cipher_suites: Vec<SupportedCipherSuite> = provider
+        let mut cipher_suites: Vec<SupportedCipherSuite> = provider
             .cipher_suites
             .iter()
             .filter(|s| match s {
@@ -102,15 +150,29 @@ impl ProxyTlsClient {
             })
             .copied()
             .collect();
+
+        // Lease the secret-capturing TLS 1.3 suite and wire it in. The filter
+        // above drops the default 1.3 suite, so this is the only 1.3 suite
+        // offered and any negotiated 1.3 session has its secrets at finalize.
+        // With a 1.2-only version list, the suite is simply never negotiated.
+        let capture_lease = CapturePool::lease();
+        cipher_suites.push(capture_lease.suite());
+
+        let signature_verification_algorithms = match tls_version {
+            TlsVersion::V1_2 => provider.signature_verification_algorithms,
+            TlsVersion::V1_3 => PROXY_SIG_ALGS,
+        };
+
         let provider = CryptoProvider {
             kx_groups,
             cipher_suites,
+            signature_verification_algorithms,
             ..provider
         };
 
-        let ms_log = Arc::new(MasterSecretLog::default());
-        let mut config = create_client_config(config, provider)?;
-        config.key_log = ms_log.clone();
+        let secret_log = Arc::new(SecretLog::new(capture_lease.log()));
+        let mut config = create_client_config(config, provider, tls_version)?;
+        config.key_log = secret_log.clone();
 
         let conn = ClientConnection::new(Arc::new(config), server_name.into_pki_server_name())
             .map_err(|err| {
@@ -125,7 +187,8 @@ impl ProxyTlsClient {
 
         let tls_client = Self {
             conn,
-            ms_log,
+            secret_log,
+            _capture_lease: capture_lease,
             time: None,
             traffic: TlsBytes::default(),
             transport_closed: false,
@@ -346,12 +409,7 @@ impl TlsClient for ProxyTlsClient {
                 let finalize_now = self.close.can_finalize();
 
                 if finalize_now {
-                    let ms = self.ms_log.take();
-                    if ms.is_empty() {
-                        return Poll::Ready(Err(
-                            TlsnError::internal().with_msg("master secret is not available")
-                        ));
-                    }
+                    let captured = self.secret_log.take()?;
                     let time = self.time.ok_or_else(|| {
                         TlsnError::internal().with_msg("connection timestamp is not set")
                     })?;
@@ -362,7 +420,7 @@ impl TlsClient for ProxyTlsClient {
                     let fut = Box::pin(async move {
                         let mut prover = prover;
                         prover.send_finished(tls_sent, tls_recv).await?;
-                        prover.finalize(ms, time, traffic).await
+                        prover.finalize(captured, time, traffic).await
                     });
 
                     self.state = State::Finalizing { fut };
@@ -395,6 +453,7 @@ impl TlsClient for ProxyTlsClient {
 fn create_client_config(
     config: &TlsClientConfig,
     provider: CryptoProvider,
+    tls_version: TlsVersion,
 ) -> Result<rustls::ClientConfig, TlsnError> {
     let mut root_store = RootCertStore::empty();
     for cert in &config.root_store().roots {
@@ -409,8 +468,15 @@ fn create_client_config(
         root_store.roots.push(anchor);
     }
 
+    // The prover commits to a single version up front, so offer exactly that
+    // version. If the server selects anything else, rustls aborts the
+    // handshake with a protocol-version error.
+    let versions: &[&rustls::SupportedProtocolVersion] = match tls_version {
+        TlsVersion::V1_2 => &[&rustls::version::TLS12],
+        TlsVersion::V1_3 => &[&rustls::version::TLS13],
+    };
     let builder = rustls::ClientConfig::builder_with_provider(Arc::new(provider))
-        .with_protocol_versions(&[&rustls::version::TLS12])
+        .with_protocol_versions(versions)
         .map_err(|e| {
             TlsnError::config()
                 .with_msg("failed to set protocol versions")

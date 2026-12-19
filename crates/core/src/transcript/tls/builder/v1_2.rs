@@ -1,16 +1,20 @@
-//! Builder type for [`TlsTranscript`].
+//! TLS 1.2 transcript construction.
 
 use const_oid::db::rfc5912;
 use rustls_pki_types as pki_types;
 use sha2::{Digest, Sha256};
 use spki::der::{Decode, oid::ObjectIdentifier};
-use tls_core::msgs::{
-    codec::Reader,
-    enums::{
-        ContentType as TlsContentType, HandshakeType, NamedGroup, ProtocolVersion, SignatureScheme,
+use tls_core::{
+    cipher::TAG_LEN,
+    msgs::{
+        codec::Reader,
+        enums::{
+            ContentType as TlsContentType, HandshakeType, NamedGroup, ProtocolVersion,
+            SignatureScheme,
+        },
+        handshake::{HandshakeMessagePayload, HandshakePayload, KeyExchangeAlgorithm},
+        message::OpaqueMessage,
     },
-    handshake::{HandshakeMessagePayload, HandshakePayload, KeyExchangeAlgorithm},
-    message::OpaqueMessage,
 };
 
 use crate::{
@@ -21,203 +25,11 @@ use crate::{
     webpki::CertificateDer,
 };
 
-use super::{ContentType, Record, TlsTranscript, TlsTranscriptError};
-
-/// Builder for [`TlsTranscript`].
-#[derive(Debug, Default)]
-pub struct TlsTranscriptBuilder<'a> {
-    time: Option<u64>,
-    version: Option<TlsVersion>,
-    tls_sent: Option<&'a [u8]>,
-    tls_recv: Option<&'a [u8]>,
-    app_sent: Option<&'a [u8]>,
-    app_recv: Option<&'a [u8]>,
-    records_sent: Option<Vec<Record>>,
-    records_recv: Option<Vec<Record>>,
-    server_signature: Option<ServerSignature>,
-    server_cert_chain: Option<Vec<CertificateDer>>,
-    certificate_binding: Option<CertBinding>,
-}
-
-impl<'a> TlsTranscriptBuilder<'a> {
-    /// Sets the time.
-    pub fn time(mut self, time: u64) -> Self {
-        self.time = Some(time);
-        self
-    }
-
-    /// Sets the TLS version.
-    pub fn version(mut self, version: TlsVersion) -> Self {
-        self.version = Some(version);
-        self
-    }
-
-    /// Sets the tls data sent.
-    pub fn tls_sent(mut self, data: &'a [u8]) -> Self {
-        self.tls_sent = Some(data);
-        self
-    }
-
-    /// Sets the tls data received.
-    pub fn tls_recv(mut self, recv: &'a [u8]) -> Self {
-        self.tls_recv = Some(recv);
-        self
-    }
-
-    /// Sets the plaintext application data sent.
-    pub fn app_sent(mut self, sent: &'a [u8]) -> Self {
-        self.app_sent = Some(sent);
-        self
-    }
-
-    /// Sets the plaintext application data received.
-    pub fn app_recv(mut self, recv: &'a [u8]) -> Self {
-        self.app_recv = Some(recv);
-        self
-    }
-
-    /// Sets the sent records. First record must be client_finished record.
-    pub fn records_sent(mut self, sent: Vec<Record>) -> Self {
-        self.records_sent = Some(sent);
-        self
-    }
-
-    /// Sets the received records. First record must be the server finished
-    /// record.
-    pub fn records_recv(mut self, recv: Vec<Record>) -> Self {
-        self.records_recv = Some(recv);
-        self
-    }
-
-    /// Sets the server signature.
-    pub fn server_signature(mut self, sig: ServerSignature) -> Self {
-        self.server_signature = Some(sig);
-        self
-    }
-
-    /// Sets the server certificate chain.
-    pub fn server_cert_chain(mut self, chain: Vec<CertificateDer>) -> Self {
-        self.server_cert_chain = Some(chain);
-        self
-    }
-
-    /// Sets the certificate binding.
-    pub fn certificate_binding(mut self, binding: CertBinding) -> Self {
-        self.certificate_binding = Some(binding);
-        self
-    }
-
-    /// Builds a [`TlsTranscript`].
-    ///
-    /// Prefers available fields, but if missing tries to parse.
-    pub fn build(mut self) -> Result<TlsTranscript, TlsTranscriptError> {
-        let time = self
-            .time
-            .ok_or_else(|| TlsTranscriptError::missing("time"))?;
-
-        let sent_raw = if let Some(tls_sent) = self.tls_sent {
-            Some(parse_raw_records(tls_sent)?)
-        } else {
-            None
-        };
-
-        let recv_raw = if let Some(tls_recv) = self.tls_recv {
-            Some(parse_raw_records(tls_recv)?)
-        } else {
-            None
-        };
-
-        let (cf_hash, session_hash, sf_hash) = if let Some(sent_raw) = &sent_raw
-            && let Some(recv_raw) = &recv_raw
-        {
-            let (cf_hash, session_hash, sf_hash) =
-                self.parse_handshake_components(sent_raw, recv_raw)?;
-            (Some(cf_hash), Some(session_hash), Some(sf_hash))
-        } else {
-            (None, None, None)
-        };
-
-        let sent = if let Some(records_sent) = self.records_sent {
-            let client_finished = records_sent
-                .first()
-                .expect("client finished record should be available");
-            validate_finished_record(client_finished)?;
-            records_sent
-        } else if let Some(sent_raw) = sent_raw {
-            parse_records(&sent_raw, self.app_sent)?
-        } else {
-            return Err(TlsTranscriptError::missing("sent records"));
-        };
-        validate_seq(&sent)?;
-
-        let recv = if let Some(records_recv) = self.records_recv {
-            let server_finished = records_recv
-                .first()
-                .expect("server finished record should be available");
-            validate_finished_record(server_finished)?;
-            records_recv
-        } else if let Some(recv_raw) = recv_raw {
-            parse_records(&recv_raw, self.app_recv)?
-        } else {
-            return Err(TlsTranscriptError::missing("recv records"));
-        };
-        validate_seq(&recv)?;
-
-        let version = self
-            .version
-            .ok_or_else(|| TlsTranscriptError::missing("version"))?;
-        let certificate_binding = self
-            .certificate_binding
-            .ok_or_else(|| TlsTranscriptError::missing("certificate binding"))?;
-
-        let transcript = TlsTranscript {
-            time,
-            version,
-            server_signature: self.server_signature,
-            server_cert_chain: self.server_cert_chain,
-            certificate_binding,
-            cf_hash,
-            session_hash,
-            sf_hash,
-            sent,
-            recv,
-        };
-
-        Ok(transcript)
-    }
-
-    /// Parse the pre-CCS handshake from both directions.
-    fn parse_handshake_components(
-        &mut self,
-        sent_records: &[OpaqueMessage],
-        recv_records: &[OpaqueMessage],
-    ) -> Result<([u8; 32], [u8; 32], SfHashInput), TlsTranscriptError> {
-        let (sent_hs_bytes, sent_hs) = parse_handshake_stream(sent_records)?;
-        let (recv_hs_bytes, recv_hs) = parse_handshake_stream(recv_records)?;
-
-        let (version, handshake) = extract_handshake(&sent_hs, &recv_hs)?;
-
-        let sent_msgs = scan_handshake_messages(&sent_hs_bytes)?;
-        let recv_msgs = scan_handshake_messages(&recv_hs_bytes)?;
-        let (cf_hash, session_hash, sf_hash_input) =
-            compute_handshake_hashes(sent_hs_bytes, recv_hs_bytes, &sent_msgs, &recv_msgs)?;
-
-        if self.version.is_none() {
-            self.version = Some(version);
-        }
-        if self.server_signature.is_none() {
-            self.server_signature = Some(handshake.sig);
-        }
-        if self.server_cert_chain.is_none() {
-            self.server_cert_chain = Some(handshake.certs);
-        }
-        if self.certificate_binding.is_none() {
-            self.certificate_binding = Some(handshake.binding);
-        }
-
-        Ok((cf_hash, session_hash, sf_hash_input))
-    }
-}
+use super::super::{
+    ContentType, Record, Tls12Transcript, TlsTranscript, TlsTranscriptBody, TlsTranscriptBuilder,
+    TlsTranscriptError,
+};
+use super::common::{HandshakeMsgInfo, extract_client_sni, scan_handshake_messages, validate_seq};
 
 #[derive(Debug, Clone)]
 pub(crate) struct SfHashInput {
@@ -228,19 +40,6 @@ pub(crate) struct SfHashInput {
 }
 
 const NONCE_LEN: usize = 8;
-const TAG_LEN: usize = 16;
-
-/// Parse raw TLS record frames from a byte slice.
-fn parse_raw_records(bytes: &[u8]) -> Result<Vec<OpaqueMessage>, TlsTranscriptError> {
-    let mut reader = Reader::init(bytes);
-    let mut records = Vec::new();
-    while reader.any_left() {
-        let msg = OpaqueMessage::read(&mut reader)
-            .map_err(|e| TlsTranscriptError::parse(format!("failed to read TLS record: {e:?}")))?;
-        records.push(msg);
-    }
-    Ok(records)
-}
 
 /// Collect the pre-CCS handshake byte stream and decode it into
 /// individual handshake messages.
@@ -339,38 +138,6 @@ fn collect_handshake_bytes_pre_ccs(records: &[OpaqueMessage]) -> Vec<u8> {
     handshake_bytes
 }
 
-/// Position information for a single handshake message inside a
-/// concatenated handshake byte stream.
-struct HandshakeMsgInfo {
-    typ: HandshakeType,
-    /// Exclusive end offset of the message (header + body) in the
-    /// scanned byte stream.
-    end: usize,
-}
-
-/// Walk a concatenated handshake byte stream and return the
-/// [`HandshakeMsgInfo`].
-fn scan_handshake_messages(bytes: &[u8]) -> Result<Vec<HandshakeMsgInfo>, TlsTranscriptError> {
-    let mut out = Vec::new();
-    let mut pos = 0;
-    while pos < bytes.len() {
-        if bytes.len() - pos < 4 {
-            return Err(TlsTranscriptError::parse("truncated handshake header"));
-        }
-        let typ = HandshakeType::from(bytes[pos]);
-        let len = u32::from_be_bytes([0, bytes[pos + 1], bytes[pos + 2], bytes[pos + 3]]) as usize;
-        let msg_end = pos + 4 + len;
-        if msg_end > bytes.len() {
-            return Err(TlsTranscriptError::parse(
-                "handshake message length overflows buffer",
-            ));
-        }
-        out.push(HandshakeMsgInfo { typ, end: msg_end });
-        pos = msg_end;
-    }
-    Ok(out)
-}
-
 /// Split an encrypted TLS record payload into nonce / ciphertext / tag.
 fn split_into_record(
     seq: u64,
@@ -383,14 +150,14 @@ fn split_into_record(
         return Err(TlsTranscriptError::parse("encrypted record too short"));
     }
 
-    Ok(Record {
+    Ok(Record::tls12(
         seq,
         typ,
-        plaintext: None,
-        explicit_nonce: payload[..NONCE_LEN].to_vec(),
-        ciphertext: payload[NONCE_LEN..payload.len() - TAG_LEN].to_vec(),
-        tag: Some(payload[payload.len() - TAG_LEN..].to_vec()),
-    })
+        None,
+        payload[..NONCE_LEN].to_vec(),
+        payload[NONCE_LEN..payload.len() - TAG_LEN].to_vec(),
+        Some(payload[payload.len() - TAG_LEN..].to_vec()),
+    ))
 }
 
 /// Extract the full handshake data from parsed handshake messages.
@@ -613,18 +380,6 @@ fn validate_finished_record(value: &Record) -> Result<(), TlsTranscriptError> {
     Ok(())
 }
 
-fn validate_seq(records: &[Record]) -> Result<(), TlsTranscriptError> {
-    for pair in records.windows(2) {
-        if pair[1].seq <= pair[0].seq {
-            return Err(TlsTranscriptError::validation(format!(
-                "records must have strictly increasing sequence numbers, but got {} after {}",
-                pair[1].seq, pair[0].seq,
-            )));
-        }
-    }
-    Ok(())
-}
-
 /// Parses records and adds plaintext to application data records.
 fn parse_records(
     records: &[OpaqueMessage],
@@ -649,19 +404,18 @@ fn parse_records(
     let typ = raw_finished.typ.into();
     if !matches!(typ, ContentType::Handshake) {
         return Err(TlsTranscriptError::validation(format!(
-            "expected content type handshake for finished record, but got {:?}",
-            typ
+            "expected content type handshake for finished record, but got {typ:?}"
         )));
     }
 
-    let finished_record = Record {
-        seq: 0,
-        typ: ContentType::Handshake,
-        plaintext: None,
-        explicit_nonce: payload[..NONCE_LEN].to_vec(),
-        ciphertext: payload[NONCE_LEN..payload.len() - TAG_LEN].to_vec(),
-        tag: Some(payload[payload.len() - TAG_LEN..].to_vec()),
-    };
+    let finished_record = Record::tls12(
+        0,
+        ContentType::Handshake,
+        None,
+        payload[..NONCE_LEN].to_vec(),
+        payload[NONCE_LEN..payload.len() - TAG_LEN].to_vec(),
+        Some(payload[payload.len() - TAG_LEN..].to_vec()),
+    );
     parsed.push(finished_record);
 
     // Now parse app data and skip CCS and the Finished record.
@@ -688,8 +442,111 @@ fn parse_records(
     Ok(parsed)
 }
 
+impl<'a> TlsTranscriptBuilder<'a> {
+    /// Builds a TLS 1.2 [`TlsTranscript`].
+    pub(super) fn build_v1_2(
+        mut self,
+        time: u64,
+        sent_raw: Option<Vec<OpaqueMessage>>,
+        recv_raw: Option<Vec<OpaqueMessage>>,
+    ) -> Result<TlsTranscript, TlsTranscriptError> {
+        let client_sni = extract_client_sni(sent_raw.as_deref())?;
+        let (cf_hash, session_hash, sf_hash) = if let Some(sent_raw) = &sent_raw
+            && let Some(recv_raw) = &recv_raw
+        {
+            let (cf_hash, session_hash, sf_hash) =
+                self.parse_handshake_components(sent_raw, recv_raw)?;
+            (Some(cf_hash), Some(session_hash), Some(sf_hash))
+        } else {
+            (None, None, None)
+        };
+
+        let sent = if let Some(records_sent) = self.records_sent {
+            let client_finished = records_sent
+                .first()
+                .expect("client finished record should be available");
+            validate_finished_record(client_finished)?;
+            records_sent
+        } else if let Some(sent_raw) = sent_raw {
+            parse_records(&sent_raw, self.app_sent)?
+        } else {
+            return Err(TlsTranscriptError::missing("sent records"));
+        };
+        validate_seq(&sent)?;
+
+        let recv = if let Some(records_recv) = self.records_recv {
+            let server_finished = records_recv
+                .first()
+                .expect("server finished record should be available");
+            validate_finished_record(server_finished)?;
+            records_recv
+        } else if let Some(recv_raw) = recv_raw {
+            parse_records(&recv_raw, self.app_recv)?
+        } else {
+            return Err(TlsTranscriptError::missing("recv records"));
+        };
+        validate_seq(&recv)?;
+
+        if self.version.is_none() {
+            return Err(TlsTranscriptError::missing("version"));
+        }
+        let certificate_binding = self
+            .certificate_binding
+            .ok_or_else(|| TlsTranscriptError::missing("certificate binding"))?;
+
+        let transcript = TlsTranscript {
+            time,
+            server_signature: self.server_signature,
+            server_cert_chain: self.server_cert_chain,
+            client_sni,
+            sent,
+            recv,
+            body: TlsTranscriptBody::Tls12(Tls12Transcript {
+                certificate_binding,
+                cf_hash,
+                session_hash,
+                sf_hash,
+            }),
+        };
+
+        Ok(transcript)
+    }
+    /// Parse the pre-CCS handshake from both directions.
+    fn parse_handshake_components(
+        &mut self,
+        sent_records: &[OpaqueMessage],
+        recv_records: &[OpaqueMessage],
+    ) -> Result<([u8; 32], [u8; 32], SfHashInput), TlsTranscriptError> {
+        let (sent_hs_bytes, sent_hs) = parse_handshake_stream(sent_records)?;
+        let (recv_hs_bytes, recv_hs) = parse_handshake_stream(recv_records)?;
+
+        let (version, handshake) = extract_handshake(&sent_hs, &recv_hs)?;
+
+        let sent_msgs = scan_handshake_messages(&sent_hs_bytes)?;
+        let recv_msgs = scan_handshake_messages(&recv_hs_bytes)?;
+        let (cf_hash, session_hash, sf_hash_input) =
+            compute_handshake_hashes(sent_hs_bytes, recv_hs_bytes, &sent_msgs, &recv_msgs)?;
+
+        if self.version.is_none() {
+            self.version = Some(version);
+        }
+        if self.server_signature.is_none() {
+            self.server_signature = Some(handshake.sig);
+        }
+        if self.server_cert_chain.is_none() {
+            self.server_cert_chain = Some(handshake.certs);
+        }
+        if self.certificate_binding.is_none() {
+            self.certificate_binding = Some(handshake.binding);
+        }
+
+        Ok((cf_hash, session_hash, sf_hash_input))
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    use super::super::common::parse_raw_records;
     use super::*;
     use tls_core::msgs::{
         base::Payload,
@@ -707,10 +564,10 @@ mod tests {
     // four `msgN` records (each padded to 1024 bytes) echoed as "hello".
     // The server certificate is `tls_server_fixture::SERVER_CERT_DER`, so
     // regenerate these files if that cert ever changes.
-    const SENT: &[u8] = include_bytes!("../fixtures/tls_sent.bin");
-    const RECV: &[u8] = include_bytes!("../fixtures/tls_recv.bin");
-    const APP_SENT: &[u8] = include_bytes!("../fixtures/tls_app_sent.bin");
-    const APP_RECV: &[u8] = include_bytes!("../fixtures/tls_app_recv.bin");
+    const SENT: &[u8] = include_bytes!("../../fixtures/tls_sent.bin");
+    const RECV: &[u8] = include_bytes!("../../fixtures/tls_recv.bin");
+    const APP_SENT: &[u8] = include_bytes!("../../fixtures/tls_app_sent.bin");
+    const APP_RECV: &[u8] = include_bytes!("../../fixtures/tls_app_recv.bin");
     const MSG_COUNT: usize = 4;
 
     fn server_key_exchange_message(group: NamedGroup, pubkey: Vec<u8>) -> HandshakeMessagePayload {
@@ -791,12 +648,13 @@ mod tests {
                     | SignatureAlgorithm::RSA_PSS_2048_8192_SHA384_LEGACY_KEY
                     | SignatureAlgorithm::RSA_PSS_2048_8192_SHA512_LEGACY_KEY
             ),
-            "expected RSA signature algorithm, got {:?}",
-            alg
+            "expected RSA signature algorithm, got {alg:?}"
         );
 
         // CertBinding should be V1_2 with valid values.
-        let CertBinding::V1_2(binding) = transcript.certificate_binding();
+        let CertBinding::V1_2(binding) = transcript.certificate_binding() else {
+            panic!("expected a TLS 1.2 certificate binding");
+        };
 
         assert_ne!(binding.client_random, [0u8; 32]);
         assert_ne!(binding.server_random, [0u8; 32]);
@@ -823,7 +681,7 @@ mod tests {
                 assert_eq!(record.typ, ContentType::ApplicationData);
             }
             assert_eq!(record.seq, expected_seq);
-            assert_eq!(record.explicit_nonce.len(), 8);
+            assert_eq!(record.explicit_nonce().unwrap().len(), 8);
             assert!(!record.ciphertext.is_empty());
             assert_eq!(record.tag.as_ref().unwrap().len(), 16);
         }
@@ -838,7 +696,7 @@ mod tests {
             } else {
                 assert_eq!(record.typ, ContentType::ApplicationData);
             }
-            assert_eq!(record.explicit_nonce.len(), 8);
+            assert_eq!(record.explicit_nonce().unwrap().len(), 8);
             assert!(!record.ciphertext.is_empty());
             assert_eq!(record.tag.as_ref().unwrap().len(), 16);
         }
@@ -860,8 +718,20 @@ mod tests {
         assert!(transcript.server_signature().is_some());
 
         // Finished verify-data records have content type Handshake.
-        assert!(!transcript.client_finished().ciphertext.is_empty());
-        assert!(!transcript.server_finished().ciphertext.is_empty());
+        assert!(
+            !transcript
+                .client_finished()
+                .expect("client finished record should be present")
+                .ciphertext
+                .is_empty()
+        );
+        assert!(
+            !transcript
+                .server_finished()
+                .expect("server finished record should be present")
+                .ciphertext
+                .is_empty()
+        );
 
         // 1 finished record and 4 app data records each
         assert_eq!(transcript.sent().len(), MSG_COUNT + 1);

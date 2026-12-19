@@ -9,7 +9,8 @@ use crate::{
     },
 };
 use futures::{Future, FutureExt};
-use mpc_tls::{MpcTlsLeader, SessionKeys, client::ClientConnection};
+use futures_timer::Delay;
+use mpc_tls::{MpcTlsLeader, SessionKeysVersion, client::ClientConnection};
 use mpz_common::Context;
 use rustls_pki_types::CertificateDer;
 use std::{
@@ -18,7 +19,7 @@ use std::{
     task::Poll,
 };
 use tls_core::dns::ServerName;
-use tlsn_core::{config::tls::TlsClientConfig, transcript::TlsTranscript};
+use tlsn_core::{config::tls::TlsClientConfig, connection::TlsVersion, transcript::TlsTranscript};
 use tlsn_deap::Deap;
 use tokio::sync::Mutex;
 use tracing::{Span, debug, instrument, trace, warn};
@@ -40,6 +41,19 @@ pub(crate) struct MpcTlsClient {
     /// Per-direction close state.
     close: CloseState,
     handshaking: bool,
+    /// Lifecycle of the TLS 1.3 handshake-flight timeout.
+    flight_timeout: FlightTimeout,
+}
+
+/// Timeout state for forcing an incomplete TLS 1.3 server handshake flight.
+enum FlightTimeout {
+    /// The timer is idle: no timeout is armed or pending, whether because the
+    /// flight has not started, the handshake completed, or an expiry was handled.
+    Idle,
+    /// Armed after the first encrypted flight record, waiting for expiry.
+    Armed(Pin<Box<Delay>>),
+    /// Expired; the forced finish still needs to be scheduled.
+    Expired,
 }
 
 enum State {
@@ -67,14 +81,15 @@ enum State {
 
 impl MpcTlsClient {
     pub(crate) fn new(
-        keys: SessionKeys,
+        keys: SessionKeysVersion,
         vm: Arc<Mutex<Deap<ProverMpc, ProverZk>>>,
         span: Span,
         config: &TlsClientConfig,
         server_name: ServerName,
         mpc_tls: MpcTlsLeader,
+        tls_version: TlsVersion,
     ) -> Result<Self, TlsnError> {
-        let config = create_client_config(config)?;
+        let config = create_client_config(config, tls_version)?;
         let decrypt = DecryptState {
             decrypt: AtomicBool::new(mpc_tls.is_decrypting()),
         };
@@ -100,6 +115,7 @@ impl MpcTlsClient {
             client_close_flushed: false,
             close: CloseState::new(),
             handshaking: true,
+            flight_timeout: FlightTimeout::Idle,
             state: State::Start {
                 inner: Box::new(inner),
             },
@@ -121,6 +137,18 @@ impl MpcTlsClient {
             Some(&inner.tls)
         } else {
             None
+        }
+    }
+
+    /// Polls the handshake-flight timeout, transitioning `Armed` to `Expired`
+    /// when the delay fires.
+    fn poll_flight_timeout(&mut self, cx: &mut std::task::Context) {
+        let expired = match &mut self.flight_timeout {
+            FlightTimeout::Armed(delay) => delay.as_mut().poll(cx).is_ready(),
+            _ => false,
+        };
+        if expired {
+            self.flight_timeout = FlightTimeout::Expired;
         }
     }
 }
@@ -227,6 +255,10 @@ impl TlsClient for MpcTlsClient {
         &mut self,
         cx: &mut std::task::Context,
     ) -> Poll<Result<(Context, ProverZk, TlsOutput), Self::Error>> {
+        // No-op unless a TLS 1.3 server handshake flight armed the timeout;
+        // TLS 1.2 stays in `FlightTimeout::Idle`.
+        self.poll_flight_timeout(cx);
+
         match std::mem::replace(&mut self.state, State::Error) {
             State::Start { inner } => {
                 trace!("inner client is starting");
@@ -243,6 +275,39 @@ impl TlsClient for MpcTlsClient {
                     self.close.mark_peer_closed();
                 }
                 let decrypt = self.decrypt.is_decrypting();
+
+                if inner.tls.is_handshaking() {
+                    if matches!(self.flight_timeout, FlightTimeout::Expired) {
+                        // Consume the expiry; the forced finish is now tracked
+                        // by the `Busy` state.
+                        self.flight_timeout = FlightTimeout::Idle;
+                        self.state = State::Busy {
+                            fut: Box::pin(inner.force_finish_handshake_flight_then_run()),
+                        };
+                        return self.poll(cx);
+                    }
+
+                    if matches!(self.flight_timeout, FlightTimeout::Idle)
+                        && inner.tls.handshake_flight_started()
+                    {
+                        self.flight_timeout = FlightTimeout::Armed(Box::pin(Delay::new(
+                            inner.tls.handshake_flight_timeout(),
+                        )));
+                        self.poll_flight_timeout(cx);
+                        if matches!(self.flight_timeout, FlightTimeout::Expired) {
+                            // Consume the expiry; the forced finish is now
+                            // tracked by the `Busy` state.
+                            self.flight_timeout = FlightTimeout::Idle;
+                            self.state = State::Busy {
+                                fut: Box::pin(inner.force_finish_handshake_flight_then_run()),
+                            };
+                            return self.poll(cx);
+                        }
+                    }
+                } else {
+                    // The handshake is complete, so no timeout is needed.
+                    self.flight_timeout = FlightTimeout::Idle;
+                }
 
                 if !inner.tls.is_handshaking() {
                     // If the peer closed its TLS write side, still send our own
@@ -315,8 +380,11 @@ impl TlsClient for MpcTlsClient {
                             self.close.mark_peer_closed();
                         }
                         self.state = State::Active { inner };
-                        // re-poll immediately if a close transition is pending
-                        if self.server_close_requested {
+                        // Re-poll immediately if a close transition or the
+                        // handshake-flight timeout is pending.
+                        if self.server_close_requested
+                            || matches!(self.flight_timeout, FlightTimeout::Expired)
+                        {
                             return self.poll(cx);
                         }
                     }
@@ -337,11 +405,12 @@ impl TlsClient for MpcTlsClient {
 
                 match fut.as_mut().poll(cx)? {
                     Poll::Ready(mut inner) if inner.is_record_layer_empty() => {
-                        // The record layer is empty in both directions: every
-                        // outbound byte has been flushed and every inbound
-                        // plaintext byte has been delivered. The peer may have
-                        // closed first, in which case no client close_notify
-                        // was requested; record the closing transition anyway.
+                        // No buffered TLS data remains in either direction:
+                        // every outbound byte has been flushed and every
+                        // inbound plaintext byte has been delivered. The peer
+                        // may have closed first, in which case no client
+                        // close_notify was requested; record the closing
+                        // transition anyway.
                         self.close.mark_close_requested();
                         self.close.mark_outbound_flushed();
                         self.close.mark_drained();
@@ -378,8 +447,10 @@ impl TlsClient for MpcTlsClient {
                         .into_inner()
                         .into_inner();
 
+                    // Wrap the version-specific keys so downstream consumers
+                    // take a single `TlsKeys` type.
                     let output = TlsOutput {
-                        keys,
+                        keys: crate::deps::into_tls_keys(keys),
                         tls_transcript,
                     };
 
@@ -405,7 +476,7 @@ struct InnerState {
     span: Span,
     tls: ClientConnection,
     vm: Arc<Mutex<Deap<ProverMpc, ProverZk>>>,
-    keys: SessionKeys,
+    keys: SessionKeysVersion,
     decrypt: bool,
     client_closed: bool,
 }
@@ -418,6 +489,17 @@ impl InnerState {
             .await
             .map_err(|err| TlsnError::internal().with_source(err))?;
         Ok(self)
+    }
+
+    #[instrument(parent = &self.span, level = "debug", skip_all, err)]
+    async fn force_finish_handshake_flight_then_run(
+        mut self: Box<Self>,
+    ) -> Result<Box<Self>, TlsnError> {
+        self.tls
+            .force_finish_handshake_flight()
+            .await
+            .map_err(|err| TlsnError::internal().with_source(err))?;
+        self.run().await
     }
 
     #[instrument(parent = &self.span, level = "trace", skip_all, err)]
@@ -505,6 +587,7 @@ impl InnerState {
 
 fn create_client_config(
     config: &TlsClientConfig,
+    tls_version: TlsVersion,
 ) -> Result<mpc_tls::client::ClientConfig, TlsnError> {
     let root_store = mpc_tls::client::RootCertStore {
         roots: config
@@ -524,7 +607,7 @@ fn create_client_config(
             .collect::<Result<Vec<_>, _>>()?,
     };
 
-    let client_config = if let Some((cert, key)) = config.client_auth() {
+    let mut client_config = if let Some((cert, key)) = config.client_auth() {
         mpc_tls::client::ClientConfig::new_with_client_auth(
             root_store,
             cert.iter()
@@ -540,6 +623,10 @@ fn create_client_config(
     } else {
         mpc_tls::client::ClientConfig::new(root_store)
     };
+
+    // The record layer is configured for exactly one version at allocation, so
+    // the client must offer only that version.
+    client_config.restrict_to_version(tls_version);
 
     Ok(client_config)
 }

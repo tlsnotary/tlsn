@@ -1,10 +1,14 @@
-//! This crate contains the protocol for computing TLS 1.2 SHA-256 HMAC PRF.
+//! TLS key derivation inside an MPC/ZK VM: the TLS 1.2 SHA-256 HMAC PRF
+//! ([`Prf`]) and the TLS 1.3 SHA-256 key schedule ([`KeySchedule13`]).
 
 #![deny(missing_docs, unreachable_pub, unused_must_use)]
 #![deny(clippy::all)]
 #![forbid(unsafe_code)]
 
 mod hmac;
+mod kdf;
+mod util;
+
 #[cfg(test)]
 mod test_utils;
 
@@ -17,7 +21,18 @@ pub use error::PrfError;
 mod prf;
 pub use prf::Prf;
 
-use mpz_vm_core::memory::{Array, binary::U8};
+mod key_schedule;
+pub use key_schedule::{KeySchedule13, ScheduleOutput13, SessionKeys13};
+
+use mpz_circuits::{Circuit, CircuitBuilder};
+use mpz_vm_core::{
+    Call, CallableExt, Vm,
+    memory::{
+        Array,
+        binary::{Binary, U8, U32},
+    },
+};
+use std::sync::{Arc, LazyLock};
 
 /// PRF output.
 #[derive(Debug, Clone, Copy)]
@@ -67,6 +82,39 @@ fn state_to_bytes(input: [u32; 8]) -> [u8; 32] {
         output[4 * k..4 * (k + 1)].copy_from_slice(&byte_chunk);
     }
     output
+}
+
+/// Serializes the SHA-256 state words into big-endian bytes.
+static SERIALIZE_STATE: LazyLock<Arc<Circuit>> = LazyLock::new(|| {
+    let mut builder = CircuitBuilder::new();
+
+    for _ in 0..8 {
+        let word: [_; 32] = std::array::from_fn(|_| builder.add_input());
+        for byte in word.as_chunks::<8>().0.iter().rev() {
+            for &bit in byte {
+                let out = builder.add_id_gate(bit);
+                builder.add_output(out);
+            }
+        }
+    }
+
+    Arc::new(
+        builder
+            .build()
+            .expect("SHA-256 state serialization circuit is valid"),
+    )
+});
+
+/// Serializes a SHA-256 state in the VM into big-endian bytes.
+fn serialize_state(
+    vm: &mut dyn Vm<Binary>,
+    state: Array<U32, 8>,
+) -> Result<Array<U8, 32>, PrfError> {
+    let call = Call::builder(SERIALIZE_STATE.clone())
+        .arg(state)
+        .build()
+        .map_err(PrfError::vm)?;
+    vm.call(call).map_err(PrfError::vm)
 }
 
 #[cfg(test)]
@@ -325,5 +373,40 @@ mod tests {
 
         assert_eq!(sf_vd_leader, sf_vd_follower);
         assert_eq!(sf_vd_leader, sf_vd_expected);
+    }
+
+    #[test]
+    fn test_prf_config_and_state_errors() {
+        let mut vm = IdealVm::new();
+
+        // MSMode::Direct rejects PMS allocation and Standard rejects alloc_ms.
+        let mut direct = Prf::new(PrfConfig::new(NetworkMode::Normal, MSMode::Direct));
+        let pms: Array<U8, 64> = vm.alloc().unwrap();
+        let err = direct.alloc_pms(&mut vm, pms).unwrap_err();
+        assert!(
+            err.to_string()
+                .contains("alloc_pms called with MSMode::Direct")
+        );
+
+        let mut standard = Prf::new(PrfConfig::new(NetworkMode::Normal, MSMode::Standard));
+        let ms: Array<U8, 48> = vm.alloc().unwrap();
+        let err = standard.alloc_ms(&mut vm, ms).unwrap_err();
+        assert!(
+            err.to_string()
+                .contains("alloc_ms called without MSMode::Direct")
+        );
+
+        // Setters and double allocation fail in the wrong state.
+        assert!(standard.set_server_random([0u8; 32]).is_err());
+
+        let ms_ref: Array<U8, 48> = vm.alloc().unwrap();
+        vm.mark_public(ms_ref).unwrap();
+        vm.assign(ms_ref, [0x33; 48]).unwrap();
+        vm.commit(ms_ref).unwrap();
+        direct.alloc_ms(&mut vm, ms_ref).unwrap();
+
+        let ms_again: Array<U8, 48> = vm.alloc().unwrap();
+        let err = direct.alloc_ms(&mut vm, ms_again).unwrap_err();
+        assert!(err.to_string().contains("PRF not in initialized state"));
     }
 }

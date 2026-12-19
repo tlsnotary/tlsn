@@ -29,7 +29,7 @@ use tlsn_core::{
         tls_commit::{TlsCommitConfig, mpc::MpcTlsConfig, proxy::ProxyTlsConfig},
         verifier::VerifierConfig,
     },
-    connection::{ConnectionInfo, ServerName},
+    connection::{ConnectionInfo, ServerName, TlsVersion},
     transcript::TlsTranscript,
 };
 use tlsn_mux::Handle;
@@ -275,15 +275,16 @@ impl Verifier<state::CommitAccepted<Mpc>> {
             .expect("vm should have only 1 reference")
             .into_inner()
             .into_inner();
-        let keys = keys.expect("keys should be available");
+        // Wrap the versioned `mpc_tls` keys in the handle shared with proxy
+        // mode so `state::Committed` carries a single key type.
+        let keys = crate::deps::into_tls_keys(keys.expect("keys should be available"));
 
         // Prepare for the prover to prove tag verification of the received
         // records.
         let tag_proof = verify_tags(
             &mut vm,
-            (keys.server_write_key, keys.server_write_iv),
-            keys.server_write_mac_key,
-            tls_transcript.version(),
+            keys.recv_tag_key_iv(),
+            keys.server_write_mac_key(),
             tls_transcript.recv().to_vec(),
         )
         .map_err(|e| {
@@ -530,12 +531,12 @@ impl Verifier<state::CommitAccepted<Proxy>> {
         let tls_transcript = output.tls_transcript;
 
         // Prepare for the prover to prove tag verification of the received
-        // records.
+        // records. The key/IV widths and j0/AAD construction are
+        // version-dispatched by `TlsKeys`.
         let tag_proof = verify_tags(
             &mut vm,
-            (keys.server_write_key, keys.server_write_iv),
-            keys.server_write_mac_key,
-            tls_transcript.version(),
+            keys.recv_tag_key_iv(),
+            keys.server_write_mac_key(),
             tls_transcript.recv().to_vec(),
         )
         .map_err(|e| {
@@ -560,9 +561,15 @@ impl Verifier<state::CommitAccepted<Proxy>> {
         })?;
         debug!("verified tags successfully");
 
-        // Verify finished records
-        cf_vd_check.check(&mut vm)?;
-        sf_vd_check.check(&mut vm)?;
+        // Verify finished records. TLS 1.3 has no cf/sf Finished records (the
+        // server Finished is bound via the key schedule instead), so the checks
+        // are `None` and skipped.
+        if let Some(cf_vd_check) = cf_vd_check {
+            cf_vd_check.check(&mut vm)?;
+        }
+        if let Some(sf_vd_check) = sf_vd_check {
+            sf_vd_check.check(&mut vm)?;
+        }
         debug!("verified finished records successfully");
 
         Ok(Verifier {
@@ -654,6 +661,22 @@ impl Verifier<state::Verify> {
             transcript,
         } = self.state;
 
+        if let Some(msg) = prove_request_rejection(
+            tls_transcript.version(),
+            request.server_identity(),
+            handshake.is_some(),
+        ) {
+            ctx.io_mut()
+                .send(Response::err(Some(msg)))
+                .await
+                .map_err(|e| {
+                    Error::io()
+                        .with_msg("verification failed to send rejection")
+                        .with_source(e)
+                })?;
+            return Err(Error::config().with_msg(msg));
+        }
+
         ctx.io_mut().send(Response::ok()).await.map_err(|e| {
             Error::io()
                 .with_msg("verification failed to send acceptance")
@@ -729,6 +752,23 @@ impl Verifier<state::Verify> {
     }
 }
 
+/// Returns a rejection reason if the prove request's server-identity policy is
+/// invalid for the negotiated TLS version or inconsistent with its handshake
+/// data.
+fn prove_request_rejection(
+    version: TlsVersion,
+    server_identity: bool,
+    handshake_present: bool,
+) -> Option<&'static str> {
+    if version == TlsVersion::V1_3 && !server_identity {
+        return Some("TLS 1.3 does not support hiding the server identity");
+    }
+    if server_identity != handshake_present {
+        return Some("prove request server_identity does not match handshake data");
+    }
+    None
+}
+
 fn log_proxy_close_error(peer: &str, err: &std::io::Error) {
     if is_transport_gone(err) {
         debug!(
@@ -740,5 +780,31 @@ fn log_proxy_close_error(peer: &str, err: &std::io::Error) {
             "failed to close {peer} transport write half: {err}; \
              the transport FIN may not have been delivered"
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::prove_request_rejection;
+    use tlsn_core::connection::TlsVersion;
+
+    #[test]
+    fn tls12_allows_hidden_or_revealed_identity() {
+        assert!(prove_request_rejection(TlsVersion::V1_2, false, false).is_none());
+        assert!(prove_request_rejection(TlsVersion::V1_2, true, true).is_none());
+    }
+
+    #[test]
+    fn tls13_requires_server_identity_disclosure() {
+        let err = prove_request_rejection(TlsVersion::V1_3, false, false).unwrap();
+        assert!(err.contains("does not support hiding"));
+        assert!(prove_request_rejection(TlsVersion::V1_3, true, true).is_none());
+    }
+
+    #[test]
+    fn request_identity_flag_must_match_handshake_data() {
+        assert!(prove_request_rejection(TlsVersion::V1_2, true, false).is_some());
+        assert!(prove_request_rejection(TlsVersion::V1_2, false, true).is_some());
+        assert!(prove_request_rejection(TlsVersion::V1_3, true, false).is_some());
     }
 }

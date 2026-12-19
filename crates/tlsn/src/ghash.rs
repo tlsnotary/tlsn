@@ -37,3 +37,34 @@ pub(crate) fn build_ghash_data(mut aad: Vec<u8>, mut ciphertext: Vec<u8>) -> Vec
 
     data
 }
+
+#[cfg(test)]
+mod tests {
+    use super::build_ghash_data;
+
+    #[test]
+    fn build_ghash_data_pads_and_appends_bit_lengths() {
+        // Empty inputs still produce only the 16-byte length block.
+        let data = build_ghash_data(Vec::new(), Vec::new());
+        assert_eq!(data, vec![0u8; 16]);
+
+        // Aligned AAD/ciphertext need no extra padding.
+        let data = build_ghash_data(vec![1u8; 16], vec![2u8; 32]);
+        assert_eq!(data.len(), 16 + 32 + 16);
+        assert_eq!(&data[..16], &[1u8; 16]);
+        assert_eq!(&data[16..48], &[2u8; 32]);
+        // Length block: aad=16*8=128 bits, ct=32*8=256 bits.
+        let mut expected_len = [0u8; 16];
+        expected_len[..8].copy_from_slice(&128u64.to_be_bytes());
+        expected_len[8..].copy_from_slice(&256u64.to_be_bytes());
+        assert_eq!(&data[48..], &expected_len);
+
+        // Unaligned AAD/ciphertext are zero-padded to full blocks.
+        let data = build_ghash_data(vec![1u8; 1], vec![2u8; 15]);
+        assert_eq!(data.len(), 16 + 16 + 16);
+        assert_eq!(data[0], 1);
+        assert_eq!(&data[1..16], &[0u8; 15]);
+        assert_eq!(&data[16..31], &[2u8; 15]);
+        assert_eq!(data[31], 0);
+    }
+}

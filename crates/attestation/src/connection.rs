@@ -22,7 +22,7 @@
 use serde::{Deserialize, Serialize};
 
 use tlsn_core::{
-    connection::{HandshakeData, HandshakeVerificationError, ServerEphemKey, ServerName},
+    connection::{CertBinding, HandshakeData, HandshakeVerificationError, ServerName},
     hash::{Blinded, HashAlgorithm, HashProviderError, TypedHash},
 };
 
@@ -78,13 +78,13 @@ impl ServerIdentityProof {
     ///
     /// * `provider` - Crypto provider.
     /// * `time` - The time of the connection.
-    /// * `server_ephemeral_key` - The server's ephemeral key.
+    /// * `cert_binding` - The certificate binding the notary attested.
     /// * `commitment` - Commitment to the server certificate.
     pub fn verify_with_provider(
         self,
         provider: &CryptoProvider,
         time: u64,
-        server_ephemeral_key: &ServerEphemKey,
+        cert_binding: &CertBinding,
         commitment: &ServerCertCommitment,
     ) -> Result<ServerName, ServerIdentityProofError> {
         let hasher = provider.hash.get(&commitment.0.alg)?;
@@ -96,10 +96,11 @@ impl ServerIdentityProof {
             });
         }
 
-        // Verify certificate and identity.
-        self.opening
-            .data()
-            .verify(&provider.cert, time, server_ephemeral_key, &self.name)?;
+        // `HandshakeData::verify` checks that the opening's binding matches the
+        // attested binding, then verifies the certificate chain and server
+        // signature for that binding.
+        let data = self.opening.data();
+        data.verify(&provider.cert, time, cert_binding, &self.name)?;
 
         Ok(self.name)
     }

@@ -23,7 +23,7 @@ fn private(
     op: &EncryptOp,
 ) -> Result<(EncryptOutput, BoxFut<Result<Vec<u8>, AeadError>>), MpcTlsError> {
     let (plaintext, ciphertext) = encrypter
-        .apply_keystream(vm, op.explicit_nonce.clone(), op.len)
+        .apply_keystream(vm, op.nonce_public.clone(), op.len)
         .map_err(MpcTlsError::record_layer)?;
 
     if let Some(data) = op.plaintext.clone() {
@@ -63,7 +63,7 @@ fn public(
     };
 
     let keystream = encrypter
-        .take_keystream(vm, op.explicit_nonce.clone(), op.len)
+        .take_keystream(vm, op.nonce_public.clone(), op.len)
         .map_err(MpcTlsError::record_layer)?;
 
     let keystream_fut = vm.decode(keystream).map_err(MpcTlsError::record_layer)?;
@@ -113,7 +113,7 @@ pub(crate) fn encrypt(
             }
         }
         tags_data.push(TagData {
-            explicit_nonce: op.explicit_nonce.clone(),
+            nonce_public: op.nonce_public.clone(),
             aad: op.aad.clone(),
         });
     }
@@ -131,7 +131,7 @@ pub(crate) struct EncryptOp {
     pub(crate) version: ProtocolVersion,
     pub(crate) len: usize,
     pub(crate) plaintext: Option<Vec<u8>>,
-    pub(crate) explicit_nonce: Vec<u8>,
+    pub(crate) nonce_public: Vec<u8>,
     pub(crate) aad: Vec<u8>,
     pub(crate) mode: EncryptMode,
 }
@@ -144,7 +144,7 @@ impl EncryptOp {
         version: ProtocolVersion,
         len: usize,
         plaintext: Option<Vec<u8>>,
-        explicit_nonce: Vec<u8>,
+        nonce_public: Vec<u8>,
         aad: Vec<u8>,
         mode: EncryptMode,
     ) -> Result<Self, MpcTlsError> {
@@ -170,7 +170,7 @@ impl EncryptOp {
             version,
             len,
             plaintext,
-            explicit_nonce,
+            nonce_public,
             aad,
             mode,
         })

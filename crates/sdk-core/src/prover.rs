@@ -129,6 +129,7 @@ impl SdkProver {
                     DnsName::try_from(self.config.server_name.as_str())
                         .map_err(|e| SdkError::config(e.to_string()))?,
                 )
+                .tls_version(self.config.tls_version.into())
                 .build()?;
 
             let prover = prover
@@ -141,7 +142,8 @@ impl SdkProver {
             let commit_config = {
                 let mut builder = MpcTlsConfig::builder()
                     .max_sent_data(self.config.max_sent_data)
-                    .max_recv_data(self.config.max_recv_data);
+                    .max_recv_data(self.config.max_recv_data)
+                    .tls_version(self.config.tls_version.into());
 
                 if let Some(value) = self.config.max_recv_data_online {
                     builder = builder.max_recv_data_online(value);

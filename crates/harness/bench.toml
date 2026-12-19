@@ -10,6 +10,18 @@
 #
 # Network scenarios are chosen to represent real-world user conditions where
 # TLSNotary is primarily bottlenecked by upload bandwidth.
+#
+# TLS version defaults to 1.2. Set `tls-version = "1.3"` on a group or bench
+# entry to benchmark TLS 1.3, or pass `--tls-version 1.3` to override all
+# benchmarks from the command line.
+#
+# Mode defaults to MPC-TLS (`mode = "mpc"`). Set `mode = "proxy"` on a group or
+# bench entry to benchmark proxy mode, or pass `--mode proxy` to override all
+# benchmarks from the command line.
+#
+# Deferred decryption defaults to false. Set `defer-decryption = true` on a
+# group or bench entry to enable it, or pass `--defer-decryption` on the command
+# line.
 
 #### Cable/DSL Home Internet ####
 # Most common residential internet connection

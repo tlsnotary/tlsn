@@ -3,6 +3,8 @@ use std::path::PathBuf;
 use clap::{Parser, Subcommand, ValueEnum};
 use ipnet::Ipv4Net;
 
+use harness_core::bench::{BenchMode, TlsVersion};
+
 use crate::Target;
 
 #[derive(Parser)]
@@ -55,6 +57,21 @@ pub enum Command {
         /// Skip warmup.
         #[arg(long)]
         skip_warmup: bool,
+        /// Override the TLS version (1.2 or 1.3) for all benchmarks,
+        /// including the version configured in the bench file.
+        #[arg(long)]
+        tls_version: Option<TlsVersion>,
+        /// Override the benchmark mode (mpc or proxy) for all benchmarks,
+        /// including the mode configured in the bench file. Defaults to mpc
+        /// when neither the configuration nor this option sets a mode.
+        #[arg(long)]
+        mode: Option<BenchMode>,
+        /// Override deferred decryption for all benchmarks, including the
+        /// value configured in the bench file. Defaults to false when neither
+        /// the configuration nor this option sets it. Use `--defer-decryption`
+        /// for true or `--defer-decryption false` for false.
+        #[arg(long, num_args = 0..=1, default_missing_value = "true", value_name = "BOOL")]
+        defer_decryption: Option<bool>,
     },
     /// serves runner utilities such as the application server fixture, WASM
     /// server and WS proxy.
@@ -80,4 +97,107 @@ pub enum Command {
 pub enum Route {
     Protocol,
     App,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn parse_bench(args: &[&str]) -> Command {
+        let mut argv = vec!["tlsn-harness-runner", "bench"];
+        argv.extend_from_slice(args);
+        Cli::try_parse_from(argv).unwrap().command
+    }
+
+    #[test]
+    fn bench_tls_version_defaults_to_none() {
+        match parse_bench(&[]) {
+            Command::Bench { tls_version, .. } => assert_eq!(tls_version, None),
+            _ => panic!("expected bench command"),
+        }
+    }
+
+    #[test]
+    fn bench_mode_defaults_to_none() {
+        match parse_bench(&[]) {
+            Command::Bench { mode, .. } => assert_eq!(mode, None),
+            _ => panic!("expected bench command"),
+        }
+    }
+
+    #[test]
+    fn bench_parses_mode_override() {
+        for (arg, expected) in [
+            ("mpc", BenchMode::Mpc),
+            ("MPC", BenchMode::Mpc),
+            ("proxy", BenchMode::Proxy),
+            ("Proxy", BenchMode::Proxy),
+        ] {
+            match parse_bench(&["--mode", arg]) {
+                Command::Bench { mode, .. } => assert_eq!(mode, Some(expected)),
+                _ => panic!("expected bench command"),
+            }
+        }
+    }
+
+    #[test]
+    fn bench_rejects_invalid_mode() {
+        assert!(Cli::try_parse_from(["tlsn-harness-runner", "bench", "--mode", "direct"]).is_err());
+    }
+
+    #[test]
+    fn bench_defer_decryption_defaults_to_none() {
+        match parse_bench(&[]) {
+            Command::Bench {
+                defer_decryption, ..
+            } => assert_eq!(defer_decryption, None),
+            _ => panic!("expected bench command"),
+        }
+    }
+
+    #[test]
+    fn bench_parses_defer_decryption_override() {
+        match parse_bench(&["--defer-decryption"]) {
+            Command::Bench {
+                defer_decryption, ..
+            } => assert_eq!(defer_decryption, Some(true)),
+            _ => panic!("expected bench command"),
+        }
+        match parse_bench(&["--defer-decryption", "false"]) {
+            Command::Bench {
+                defer_decryption, ..
+            } => assert_eq!(defer_decryption, Some(false)),
+            _ => panic!("expected bench command"),
+        }
+        match parse_bench(&["--defer-decryption=true"]) {
+            Command::Bench {
+                defer_decryption, ..
+            } => assert_eq!(defer_decryption, Some(true)),
+            _ => panic!("expected bench command"),
+        }
+    }
+
+    #[test]
+    fn bench_parses_tls_version_override() {
+        for (arg, expected) in [
+            ("1.2", TlsVersion::V1_2),
+            ("v1_2", TlsVersion::V1_2),
+            ("tls12", TlsVersion::V1_2),
+            ("1.3", TlsVersion::V1_3),
+            ("v1_3", TlsVersion::V1_3),
+            ("tls13", TlsVersion::V1_3),
+        ] {
+            match parse_bench(&["--tls-version", arg]) {
+                Command::Bench { tls_version, .. } => assert_eq!(tls_version, Some(expected)),
+                _ => panic!("expected bench command"),
+            }
+        }
+    }
+
+    #[test]
+    fn bench_rejects_invalid_tls_version() {
+        assert!(
+            Cli::try_parse_from(["tlsn-harness-runner", "bench", "--tls-version", "1.1"]).is_err()
+        );
+    }
 }

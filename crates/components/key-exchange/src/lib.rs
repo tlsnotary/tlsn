@@ -84,6 +84,46 @@ impl PublicKey {
     pub fn sec1(&self) -> &[u8] {
         &self.sec1
     }
+
+    /// Combines two public key shares of the same curve using EC point
+    /// addition.
+    pub fn combine(&self, other: &Self) -> Result<Self, KeyExchangeError> {
+        if self.curve != other.curve {
+            return Err(KeyExchangeError::key(
+                "cannot combine public keys from different curves",
+            ));
+        }
+
+        let sec1 = match self.curve {
+            Curve::P256 => {
+                let a =
+                    p256::PublicKey::from_sec1_bytes(&self.sec1).map_err(KeyExchangeError::key)?;
+                let b =
+                    p256::PublicKey::from_sec1_bytes(&other.sec1).map_err(KeyExchangeError::key)?;
+                let sum = p256::PublicKey::from_affine(
+                    (a.to_projective() + b.to_projective()).to_affine(),
+                )
+                .map_err(KeyExchangeError::key)?;
+                p256::EncodedPoint::from(sum).to_bytes().to_vec()
+            }
+            Curve::P384 => {
+                let a =
+                    p384::PublicKey::from_sec1_bytes(&self.sec1).map_err(KeyExchangeError::key)?;
+                let b =
+                    p384::PublicKey::from_sec1_bytes(&other.sec1).map_err(KeyExchangeError::key)?;
+                let sum = p384::PublicKey::from_affine(
+                    (a.to_projective() + b.to_projective()).to_affine(),
+                )
+                .map_err(KeyExchangeError::key)?;
+                p384::EncodedPoint::from(sum).to_bytes().to_vec()
+            }
+        };
+
+        Ok(Self {
+            curve: self.curve,
+            sec1,
+        })
+    }
 }
 
 /// Role in the key exchange protocol.
@@ -139,12 +179,27 @@ pub trait KeyExchange {
     /// Gets the server's public key.
     fn server_key(&self) -> Option<Self::Key>;
 
+    /// Returns this party's own public key share.
+    ///
+    /// Unlike [`client_key`](Self::client_key), this does not combine the
+    /// leader and follower shares.
+    fn local_key(&self) -> Result<Self::Key, KeyExchangeError>;
+
     /// Computes the client's public key.
     ///
     /// The client's public key in this context is the combined public key (EC
     /// point addition) of the leader's public key and the follower's public
     /// key.
     fn client_key(&self) -> Result<Self::Key, KeyExchangeError>;
+
+    /// Returns the client public keys for all configured curves.
+    ///
+    /// This is used when a protocol must advertise key shares for every
+    /// possible curve before the peer selects one. Implementations that only
+    /// perform one key exchange return a single key via [`Self::client_key`].
+    fn client_keys(&self) -> Result<Vec<Self::Key>, KeyExchangeError> {
+        Ok(vec![self.client_key()?])
+    }
 
     /// Performs one-time setup for the key exchange protocol.
     ///
@@ -166,4 +221,46 @@ pub trait KeyExchange {
 
     /// Finalizes the key exchange protocol.
     async fn finalize(&mut self) -> Result<(), KeyExchangeError>;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn public_key_combine_rejects_different_curves() {
+        let p256 = PublicKey::new(Curve::P256, vec![0u8; 65]);
+        let p384 = PublicKey::new(Curve::P384, vec![0u8; 97]);
+
+        let err = p256.combine(&p384).unwrap_err();
+        assert!(err.to_string().contains("different curves"));
+    }
+
+    #[test]
+    fn public_key_combine_rejects_malformed_encodings() {
+        let malformed = [
+            vec![],
+            vec![0x00],
+            vec![0x02; 32],
+            vec![0x04; 33],
+            vec![0x04; 65],
+            vec![0xff; 65],
+        ];
+
+        for bytes in malformed {
+            let key = PublicKey::new(Curve::P256, bytes.clone());
+            assert!(
+                key.combine(&key).is_err(),
+                "malformed key should be rejected: {bytes:?}"
+            );
+        }
+
+        for bytes in [vec![], vec![0x04; 97], vec![0xff; 97]] {
+            let key = PublicKey::new(Curve::P384, bytes.clone());
+            assert!(
+                key.combine(&key).is_err(),
+                "malformed P-384 key should be rejected: {bytes:?}"
+            );
+        }
+    }
 }

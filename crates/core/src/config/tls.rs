@@ -109,3 +109,44 @@ enum ErrorRepr {
     #[error("missing required field: {field}")]
     MissingField { field: &'static str },
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::connection::DnsName;
+
+    fn server_name() -> ServerName {
+        ServerName::Dns(DnsName::try_from("example.com").unwrap())
+    }
+
+    #[test]
+    fn builder_requires_server_name_and_root_store() {
+        let err = TlsClientConfig::builder().build().unwrap_err();
+        assert!(
+            err.to_string()
+                .contains("missing required field: server_name")
+        );
+
+        let err = TlsClientConfig::builder()
+            .server_name(server_name())
+            .build()
+            .unwrap_err();
+        assert!(
+            err.to_string()
+                .contains("missing required field: root_store")
+        );
+    }
+
+    #[test]
+    fn builder_populates_fields() {
+        let config = TlsClientConfig::builder()
+            .server_name(server_name())
+            .root_store(RootCertStore { roots: vec![] })
+            .build()
+            .unwrap();
+
+        assert_eq!(config.server_name(), &server_name());
+        assert!(config.root_store().roots.is_empty());
+        assert!(config.client_auth().is_none());
+    }
+}

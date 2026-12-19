@@ -3,7 +3,7 @@ use std::{future::IntoFuture, sync::atomic::Ordering};
 use anyhow::Result;
 use futures::{AsyncReadExt, AsyncWriteExt, TryFutureExt};
 
-use harness_core::bench::{Bench, ProverMetrics};
+use harness_core::bench::{Bench, ProverMetrics, TlsVersion as BenchTlsVersion};
 use tlsn::{
     Session,
     config::{
@@ -38,6 +38,8 @@ pub async fn bench_prover(provider: &IoProvider, config: &Bench) -> Result<Prove
 
     let time_start = web_time::Instant::now();
 
+    let tls_version = bench_tls_version(config.tls_version);
+
     let tls_client_config = TlsClientConfig::builder()
         .server_name(ServerName::Dns(SERVER_DOMAIN.try_into()?))
         .root_store(RootCertStore {
@@ -57,9 +59,10 @@ pub async fn bench_prover(provider: &IoProvider, config: &Bench) -> Result<Prove
     let uploaded_preprocess: u64;
     let downloaded_preprocess: u64;
 
-    let mut prover = if config.proxy {
+    let mut prover = if config.is_proxy() {
         let commit_config = ProxyTlsConfig::builder()
             .server_name(DnsName::try_from(SERVER_DOMAIN)?)
+            .tls_version(tls_version)
             .build()?;
         let prover = prover.commit(commit_config).await?;
 
@@ -87,7 +90,8 @@ pub async fn bench_prover(provider: &IoProvider, config: &Bench) -> Result<Prove
         let commit_config = {
             let mut builder = MpcTlsConfig::builder()
                 .max_sent_data(config.upload_size)
-                .defer_decryption_from_start(config.defer_decryption);
+                .defer_decryption_from_start(config.defer_decryption)
+                .tls_version(tls_version);
 
             if !config.defer_decryption {
                 builder = builder.max_recv_data_online(config.download_size + RECV_PADDING);
@@ -169,4 +173,29 @@ pub async fn bench_prover(provider: &IoProvider, config: &Bench) -> Result<Prove
         downloaded_total: recv.load(Ordering::Relaxed),
         heap_max_bytes: None,
     })
+}
+
+fn bench_tls_version(tls_version: BenchTlsVersion) -> tlsn::connection::TlsVersion {
+    match tls_version {
+        BenchTlsVersion::V1_2 => tlsn::connection::TlsVersion::V1_2,
+        BenchTlsVersion::V1_3 => tlsn::connection::TlsVersion::V1_3,
+    }
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod tests {
+    use super::bench_tls_version;
+    use harness_core::bench::TlsVersion as BenchTlsVersion;
+
+    #[test]
+    fn maps_bench_tls_versions() {
+        assert_eq!(
+            bench_tls_version(BenchTlsVersion::V1_2),
+            tlsn::connection::TlsVersion::V1_2
+        );
+        assert_eq!(
+            bench_tls_version(BenchTlsVersion::V1_3),
+            tlsn::connection::TlsVersion::V1_3
+        );
+    }
 }

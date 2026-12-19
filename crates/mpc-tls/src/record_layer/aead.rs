@@ -1,16 +1,31 @@
-mod aes_gcm;
+mod core;
 mod ghash;
+mod tls12;
+mod tls13;
 
-pub(crate) use aes_gcm::MpcAesGcm;
 use cipher::{CipherError, aes::AesError};
+pub(crate) use core::MpcAesGcm;
 pub(crate) use ghash::{ComputeTags, VerifyTags, rcot_count_for_len};
 
 use mpz_memory_core::{Array, binary::U8};
 use mpz_vm_core::VmError;
 
-type Nonce = Array<U8, 8>;
 type Ctr = Array<U8, 4>;
 type Block = Array<U8, 16>;
+
+/// Counter value at which the GCM data keystream starts (J0 uses 1).
+const START_CTR: u32 = 2;
+
+/// Parses the public nonce component into its fixed-width form.
+fn parse_nonce<const N: usize>(nonce_public: Vec<u8>) -> Result<[u8; N], AeadError> {
+    nonce_public.try_into().map_err(|nonce_public: Vec<_>| {
+        AeadError::cipher(format!(
+            "nonce_public length: expected {}, got {}",
+            N,
+            nonce_public.len()
+        ))
+    })
+}
 
 #[derive(Debug, thiserror::Error)]
 #[error(transparent)]
@@ -67,3 +82,6 @@ impl From<AesError> for AeadError {
         Self(ErrorRepr::Cipher(Box::new(err)))
     }
 }
+
+#[cfg(test)]
+mod tests;

@@ -48,6 +48,9 @@ mpz-ideal-vm = { workspace = true }
 aes = { workspace = true }
 ctr = { workspace = true }
 futures = { workspace = true }
+futures-timer = { workspace = true }
+hmac = { workspace = true }
+sha2 = { workspace = true }
 opaque-debug = { workspace = true }
 pin-project-lite = { workspace = true }
 rand = { workspace = true }
@@ -65,9 +68,13 @@ rangeset = { workspace = true }
 webpki-roots = { workspace = true }
 web-time = { workspace = true }
 
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+futures-timer = { workspace = true, features = ["wasm-bindgen"] }
+
 [dev-dependencies]
 futures-rustls = { workspace = true }
 mpz-ideal-vm = { workspace = true }
+aes-gcm = { workspace = true }
 rstest = { workspace = true }
 tlsn-core = { workspace = true, features = ["fixtures"] }
 tlsn-server-fixture = { workspace = true }

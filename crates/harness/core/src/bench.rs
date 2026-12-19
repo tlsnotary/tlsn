@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::{collections::HashMap, fmt, str::FromStr};
 
 use serde::{Deserialize, Serialize};
 
@@ -7,10 +7,91 @@ pub const DEFAULT_APP_LATENCY: usize = 50;
 pub const DEFAULT_BANDWIDTH: usize = 1000;
 pub const DEFAULT_UPLOAD_SIZE: usize = 1024;
 pub const DEFAULT_DOWNLOAD_SIZE: usize = 4096;
-pub const DEFAULT_DEFER_DECRYPTION: bool = true;
+pub const DEFAULT_DEFER_DECRYPTION: bool = false;
 pub const DEFAULT_MEMORY_PROFILE: bool = false;
 pub const DEFAULT_REVEAL_ALL: bool = false;
 pub const DEFAULT_PROXY: bool = false;
+pub const DEFAULT_TLS_VERSION: TlsVersion = TlsVersion::V1_2;
+
+/// Benchmark connection mode.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum BenchMode {
+    /// MPC-TLS mode.
+    #[default]
+    #[serde(rename = "mpc")]
+    Mpc,
+    /// Proxy-TLS mode.
+    #[serde(rename = "proxy")]
+    Proxy,
+}
+
+/// Alias for [`BenchMode`].
+pub type Mode = BenchMode;
+
+impl BenchMode {
+    /// Returns whether this is proxy mode.
+    pub const fn is_proxy(self) -> bool {
+        matches!(self, Self::Proxy)
+    }
+}
+
+impl fmt::Display for BenchMode {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Mpc => write!(f, "mpc"),
+            Self::Proxy => write!(f, "proxy"),
+        }
+    }
+}
+
+impl FromStr for BenchMode {
+    type Err = String;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        match s {
+            "mpc" | "MPC" => Ok(Self::Mpc),
+            "proxy" | "Proxy" => Ok(Self::Proxy),
+            _ => Err(format!(
+                "invalid benchmark mode: {s:?} (expected mpc or proxy)"
+            )),
+        }
+    }
+}
+
+pub const DEFAULT_MODE: BenchMode = BenchMode::Mpc;
+
+/// TLS version to negotiate in the benchmark connection.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum TlsVersion {
+    /// TLS 1.2.
+    #[default]
+    #[serde(rename = "1.2", alias = "v1_2", alias = "tls12")]
+    V1_2,
+    /// TLS 1.3.
+    #[serde(rename = "1.3", alias = "v1_3", alias = "tls13")]
+    V1_3,
+}
+
+impl fmt::Display for TlsVersion {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            TlsVersion::V1_2 => write!(f, "1.2"),
+            TlsVersion::V1_3 => write!(f, "1.3"),
+        }
+    }
+}
+
+impl FromStr for TlsVersion {
+    type Err = String;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        match s {
+            "1.2" | "v1_2" | "tls12" => Ok(TlsVersion::V1_2),
+            "1.3" | "v1_3" | "tls13" => Ok(TlsVersion::V1_3),
+            _ => Err(format!("invalid TLS version: {s:?} (expected 1.2 or 1.3)")),
+        }
+    }
+}
 
 pub const WARM_UP_BENCH: Bench = Bench {
     group: None,
@@ -20,10 +101,11 @@ pub const WARM_UP_BENCH: Bench = Bench {
     bandwidth: 1000,
     upload_size: 1024,
     download_size: 4096,
-    defer_decryption: true,
+    defer_decryption: false,
     memory_profile: false,
     reveal_all: true,
-    proxy: false,
+    mode: Mode::Mpc,
+    tls_version: DEFAULT_TLS_VERSION,
 };
 
 pub const WARM_UP_BENCH_PROXY: Bench = Bench {
@@ -34,10 +116,11 @@ pub const WARM_UP_BENCH_PROXY: Bench = Bench {
     bandwidth: 1000,
     upload_size: 1024,
     download_size: 4096,
-    defer_decryption: true,
+    defer_decryption: false,
     memory_profile: false,
     reveal_all: true,
-    proxy: true,
+    mode: Mode::Proxy,
+    tls_version: DEFAULT_TLS_VERSION,
 };
 
 #[derive(Deserialize)]
@@ -99,7 +182,12 @@ pub struct BenchGroupItem {
     pub memory_profile: Option<bool>,
     #[serde(rename = "reveal-all")]
     pub reveal_all: Option<bool>,
+    /// Benchmark connection mode (`"mpc"` or `"proxy"`).
+    pub mode: Option<BenchMode>,
+    /// Legacy boolean form of [`Self::mode`]. `mode` takes precedence.
     pub proxy: Option<bool>,
+    #[serde(rename = "tls-version")]
+    pub tls_version: Option<TlsVersion>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -120,7 +208,22 @@ pub struct BenchItem {
     pub memory_profile: Option<bool>,
     #[serde(rename = "reveal-all")]
     pub reveal_all: Option<bool>,
+    /// Benchmark connection mode (`"mpc"` or `"proxy"`).
+    pub mode: Option<BenchMode>,
+    /// Legacy boolean form of [`Self::mode`]. `mode` takes precedence.
     pub proxy: Option<bool>,
+    #[serde(rename = "tls-version")]
+    pub tls_version: Option<TlsVersion>,
+}
+
+fn resolve_mode(mode: Option<BenchMode>, proxy: Option<bool>) -> Option<BenchMode> {
+    mode.or_else(|| proxy.map(|proxy| if proxy { Mode::Proxy } else { Mode::Mpc }))
+}
+
+impl BenchGroupItem {
+    fn resolved_mode(&self) -> Option<BenchMode> {
+        resolve_mode(self.mode, self.proxy)
+    }
 }
 
 impl BenchItem {
@@ -161,8 +264,13 @@ impl BenchItem {
             self.reveal_all = group.reveal_all;
         }
 
-        if self.proxy.is_none() {
-            self.proxy = group.proxy;
+        if resolve_mode(self.mode, self.proxy).is_none() {
+            self.mode = group.resolved_mode();
+            self.proxy = None;
+        }
+
+        if self.tls_version.is_none() {
+            self.tls_version = group.tls_version;
         }
     }
 
@@ -178,7 +286,8 @@ impl BenchItem {
             defer_decryption: self.defer_decryption.unwrap_or(DEFAULT_DEFER_DECRYPTION),
             memory_profile: self.memory_profile.unwrap_or(DEFAULT_MEMORY_PROFILE),
             reveal_all: self.reveal_all.unwrap_or(DEFAULT_REVEAL_ALL),
-            proxy: self.proxy.unwrap_or(DEFAULT_PROXY),
+            mode: resolve_mode(self.mode, self.proxy).unwrap_or(DEFAULT_MODE),
+            tls_version: self.tls_version.unwrap_or(DEFAULT_TLS_VERSION),
         }
     }
 }
@@ -200,7 +309,17 @@ pub struct Bench {
     pub memory_profile: bool,
     #[serde(rename = "reveal-all")]
     pub reveal_all: bool,
-    pub proxy: bool,
+    #[serde(default)]
+    pub mode: BenchMode,
+    #[serde(rename = "tls-version", default)]
+    pub tls_version: TlsVersion,
+}
+
+impl Bench {
+    /// Returns whether this benchmark uses proxy mode.
+    pub const fn is_proxy(&self) -> bool {
+        self.mode.is_proxy()
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -247,6 +366,8 @@ pub struct Measurement {
     pub download_size: usize,
     pub defer_decryption: bool,
     pub proxy: bool,
+    #[serde(default)]
+    pub tls_version: TlsVersion,
     /// Time taken to preprocess the connection in milliseconds.
     pub time_preprocess: u64,
     /// TLS connection online time in milliseconds.
@@ -275,6 +396,7 @@ pub struct Measurement {
 
 impl Measurement {
     pub fn new(config: Bench, metrics: ProverMetrics) -> Self {
+        let proxy = config.is_proxy();
         Self {
             group: config.group,
             name: config.name,
@@ -283,7 +405,8 @@ impl Measurement {
             upload_size: config.upload_size,
             download_size: config.download_size,
             defer_decryption: config.defer_decryption,
-            proxy: config.proxy,
+            proxy,
+            tls_version: config.tls_version,
             time_preprocess: metrics.time_preprocess,
             time_online: metrics.time_online,
             time_total: metrics.time_total,
@@ -295,5 +418,311 @@ impl Measurement {
             downloaded_total: metrics.downloaded_total,
             heap_max_bytes: metrics.heap_max_bytes,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn defer_decryption_defaults_to_false_and_inherits() {
+        let items: BenchItems = toml::from_str(
+            r#"
+            [[group]]
+            name = "default"
+
+            [[bench]]
+            group = "default"
+            name = "default"
+
+            [[group]]
+            name = "enabled"
+            defer-decryption = true
+
+            [[bench]]
+            group = "enabled"
+            name = "inherit"
+
+            [[bench]]
+            group = "enabled"
+            name = "override"
+            defer-decryption = false
+            "#,
+        )
+        .unwrap();
+
+        let benches = items.to_benches(1, false);
+        let by_name = |name: &str| {
+            benches
+                .iter()
+                .find(|b| b.name.as_deref() == Some(name))
+                .unwrap()
+        };
+        assert!(!by_name("default").defer_decryption);
+        assert!(by_name("inherit").defer_decryption);
+        assert!(!by_name("override").defer_decryption);
+    }
+
+    #[test]
+    fn mode_defaults_to_mpc() {
+        let items: BenchItems = toml::from_str(
+            r#"
+            [[group]]
+            name = "g"
+
+            [[bench]]
+            group = "g"
+            "#,
+        )
+        .unwrap();
+
+        let benches = items.to_benches(1, false);
+        assert_eq!(benches.len(), 1);
+        assert_eq!(benches[0].mode, BenchMode::Mpc);
+        assert!(!benches[0].is_proxy());
+    }
+
+    #[test]
+    fn mode_inherits_from_group_and_allows_override() {
+        let items: BenchItems = toml::from_str(
+            r#"
+            [[group]]
+            name = "g"
+            mode = "proxy"
+
+            [[bench]]
+            group = "g"
+            name = "inherit"
+
+            [[bench]]
+            group = "g"
+            name = "override"
+            mode = "mpc"
+            "#,
+        )
+        .unwrap();
+
+        let benches = items.to_benches(1, false);
+        assert_eq!(benches.len(), 2);
+        let inherit = benches
+            .iter()
+            .find(|b| b.name.as_deref() == Some("inherit"))
+            .unwrap();
+        let overridden = benches
+            .iter()
+            .find(|b| b.name.as_deref() == Some("override"))
+            .unwrap();
+        assert_eq!(inherit.mode, BenchMode::Proxy);
+        assert!(inherit.is_proxy());
+        assert_eq!(overridden.mode, BenchMode::Mpc);
+        assert!(!overridden.is_proxy());
+    }
+
+    #[test]
+    fn legacy_proxy_flag_still_sets_mode() {
+        let items: BenchItems = toml::from_str(
+            r#"
+            [[group]]
+            name = "g"
+            proxy = true
+
+            [[bench]]
+            group = "g"
+            name = "legacy"
+
+            [[bench]]
+            group = "g"
+            name = "override"
+            proxy = false
+            "#,
+        )
+        .unwrap();
+
+        let benches = items.to_benches(1, false);
+        let legacy = benches
+            .iter()
+            .find(|b| b.name.as_deref() == Some("legacy"))
+            .unwrap();
+        let overridden = benches
+            .iter()
+            .find(|b| b.name.as_deref() == Some("override"))
+            .unwrap();
+        assert_eq!(legacy.mode, BenchMode::Proxy);
+        assert_eq!(overridden.mode, BenchMode::Mpc);
+    }
+
+    #[test]
+    fn mode_parses_and_formats() {
+        assert_eq!("mpc".parse::<BenchMode>().unwrap(), BenchMode::Mpc);
+        assert_eq!("proxy".parse::<BenchMode>().unwrap(), BenchMode::Proxy);
+        assert_eq!("MPC".parse::<BenchMode>().unwrap(), BenchMode::Mpc);
+        assert_eq!("Proxy".parse::<BenchMode>().unwrap(), BenchMode::Proxy);
+        assert_eq!(BenchMode::Mpc.to_string(), "mpc");
+        assert_eq!(BenchMode::Proxy.to_string(), "proxy");
+        assert!("direct".parse::<BenchMode>().is_err());
+    }
+
+    #[test]
+    fn mode_serde_roundtrip() {
+        #[derive(Debug, Serialize, Deserialize)]
+        struct Wrapper {
+            mode: BenchMode,
+        }
+
+        for (input, expected) in [("mpc", BenchMode::Mpc), ("proxy", BenchMode::Proxy)] {
+            let wrapper: Wrapper = toml::from_str(&format!("mode = \"{input}\"")).unwrap();
+            assert_eq!(wrapper.mode, expected);
+            assert_eq!(
+                toml::to_string(&wrapper).unwrap().trim(),
+                format!("mode = \"{input}\"")
+            );
+        }
+        assert!(toml::from_str::<Wrapper>("mode = \"direct\"").is_err());
+    }
+
+    #[test]
+    fn tls_version_defaults_to_v1_2() {
+        let items: BenchItems = toml::from_str(
+            r#"
+            [[group]]
+            name = "g"
+
+            [[bench]]
+            group = "g"
+            "#,
+        )
+        .unwrap();
+
+        let benches = items.to_benches(1, false);
+        assert_eq!(benches.len(), 1);
+        assert_eq!(benches[0].tls_version, TlsVersion::V1_2);
+    }
+
+    #[test]
+    fn tls_version_inherits_from_group_and_allows_override() {
+        let items: BenchItems = toml::from_str(
+            r#"
+            [[group]]
+            name = "g"
+            tls-version = "1.3"
+
+            [[bench]]
+            group = "g"
+            name = "inherit"
+
+            [[bench]]
+            group = "g"
+            name = "override"
+            tls-version = "1.2"
+            "#,
+        )
+        .unwrap();
+
+        let benches = items.to_benches(1, false);
+        assert_eq!(benches.len(), 2);
+        let inherit = benches
+            .iter()
+            .find(|b| b.name.as_deref() == Some("inherit"));
+        let overridden = benches
+            .iter()
+            .find(|b| b.name.as_deref() == Some("override"));
+        assert_eq!(inherit.unwrap().tls_version, TlsVersion::V1_3);
+        assert_eq!(overridden.unwrap().tls_version, TlsVersion::V1_2);
+    }
+
+    #[test]
+    fn tls_version_parses_and_formats() {
+        assert_eq!("1.2".parse::<TlsVersion>().unwrap(), TlsVersion::V1_2);
+        assert_eq!("1.3".parse::<TlsVersion>().unwrap(), TlsVersion::V1_3);
+        assert_eq!("v1_2".parse::<TlsVersion>().unwrap(), TlsVersion::V1_2);
+        assert_eq!("v1_3".parse::<TlsVersion>().unwrap(), TlsVersion::V1_3);
+        assert_eq!(TlsVersion::V1_2.to_string(), "1.2");
+        assert_eq!(TlsVersion::V1_3.to_string(), "1.3");
+        assert!("1.1".parse::<TlsVersion>().is_err());
+    }
+
+    #[test]
+    fn tls_version_parses_aliases_and_rejects_invalid_values() {
+        for (input, expected) in [
+            ("1.2", TlsVersion::V1_2),
+            ("v1_2", TlsVersion::V1_2),
+            ("tls12", TlsVersion::V1_2),
+            ("1.3", TlsVersion::V1_3),
+            ("v1_3", TlsVersion::V1_3),
+            ("tls13", TlsVersion::V1_3),
+        ] {
+            assert_eq!(input.parse::<TlsVersion>().unwrap(), expected);
+        }
+
+        for input in ["1.1", "1.4", "", "TLS1.3", "tls11"] {
+            assert!(input.parse::<TlsVersion>().is_err());
+        }
+    }
+
+    #[test]
+    fn tls_version_serde_accepts_aliases_and_uses_display_name() {
+        #[derive(Debug, Serialize, Deserialize)]
+        struct Wrapper {
+            #[serde(rename = "tls-version")]
+            tls_version: TlsVersion,
+        }
+
+        for (input, expected) in [
+            ("1.2", TlsVersion::V1_2),
+            ("v1_2", TlsVersion::V1_2),
+            ("tls12", TlsVersion::V1_2),
+            ("1.3", TlsVersion::V1_3),
+            ("v1_3", TlsVersion::V1_3),
+            ("tls13", TlsVersion::V1_3),
+        ] {
+            let wrapper: Wrapper = toml::from_str(&format!("tls-version = \"{input}\"")).unwrap();
+            assert_eq!(wrapper.tls_version, expected);
+        }
+
+        let serialized = toml::to_string(&Wrapper {
+            tls_version: TlsVersion::V1_3,
+        })
+        .unwrap();
+        assert_eq!(serialized.trim(), "tls-version = \"1.3\"");
+        assert!(toml::from_str::<Wrapper>("tls-version = \"1.1\"").is_err());
+    }
+
+    #[test]
+    fn measurement_preserves_tls_version() {
+        let mut config = WARM_UP_BENCH.clone();
+        config.tls_version = TlsVersion::V1_3;
+        let metrics = ProverMetrics {
+            time_preprocess: 1,
+            time_online: 2,
+            time_total: 3,
+            uploaded_preprocess: 4,
+            downloaded_preprocess: 5,
+            uploaded_online: 6,
+            downloaded_online: 7,
+            uploaded_total: 8,
+            downloaded_total: 9,
+            heap_max_bytes: Some(10),
+        };
+
+        let measurement = Measurement::new(config, metrics);
+        assert_eq!(measurement.tls_version, TlsVersion::V1_3);
+        assert!(!measurement.proxy);
+
+        let mut proxy_config = WARM_UP_BENCH.clone();
+        proxy_config.mode = BenchMode::Proxy;
+        let metrics = ProverMetrics {
+            time_preprocess: 1,
+            time_online: 2,
+            time_total: 3,
+            uploaded_preprocess: 4,
+            downloaded_preprocess: 5,
+            uploaded_online: 6,
+            downloaded_online: 7,
+            uploaded_total: 8,
+            downloaded_total: 9,
+            heap_max_bytes: Some(10),
+        };
+        assert!(Measurement::new(proxy_config, metrics).proxy);
     }
 }

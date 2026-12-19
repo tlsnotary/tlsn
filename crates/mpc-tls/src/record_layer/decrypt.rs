@@ -29,7 +29,7 @@ pub(crate) fn private_mpc(
     }
 
     let (otp_ref, masked_keystream) = decrypter
-        .apply_keystream(vm, op.explicit_nonce.clone(), op.ciphertext.len())
+        .apply_keystream(vm, op.nonce_public.clone(), op.ciphertext.len())
         .map_err(MpcTlsError::record_layer)?;
 
     let otp = otp.map(|otp| otp.split_off(otp.len() - op.ciphertext.len()));
@@ -60,7 +60,7 @@ pub(crate) fn public(
     // plaintext.
 
     let keystream = decrypter
-        .take_keystream(vm, op.explicit_nonce.clone(), op.ciphertext.len())
+        .take_keystream(vm, op.nonce_public.clone(), op.ciphertext.len())
         .map_err(MpcTlsError::record_layer)?;
 
     Ok(DecryptOutput::Public(DecryptPublic {
@@ -107,7 +107,7 @@ pub(crate) fn decrypt_local(
             DecryptMode::Private => {
                 let plaintext = if let Role::Leader = role {
                     let plaintext = local_decrypter.decrypt(
-                        op.explicit_nonce.clone(),
+                        op.nonce_public.clone(),
                         op.aad.clone(),
                         op.ciphertext.clone(),
                         op.tag.clone(),
@@ -145,7 +145,7 @@ pub(crate) fn verify_tags(
     for DecryptOp {
         ciphertext,
         tag,
-        explicit_nonce,
+        nonce_public,
         aad,
         ..
     } in ops
@@ -153,7 +153,7 @@ pub(crate) fn verify_tags(
         ciphertexts.push(ciphertext.clone());
         tags.push(tag.clone());
         tags_data.push(TagData {
-            explicit_nonce: explicit_nonce.clone(),
+            nonce_public: nonce_public.clone(),
             aad: aad.clone(),
         });
     }
@@ -167,7 +167,7 @@ pub(crate) struct DecryptOp {
     pub(crate) seq: u64,
     pub(crate) typ: ContentType,
     pub(crate) version: ProtocolVersion,
-    pub(crate) explicit_nonce: Vec<u8>,
+    pub(crate) nonce_public: Vec<u8>,
     pub(crate) ciphertext: Vec<u8>,
     pub(crate) aad: Vec<u8>,
     pub(crate) tag: Vec<u8>,
@@ -180,7 +180,7 @@ impl DecryptOp {
         seq: u64,
         typ: ContentType,
         version: ProtocolVersion,
-        explicit_nonce: Vec<u8>,
+        nonce_public: Vec<u8>,
         ciphertext: Vec<u8>,
         aad: Vec<u8>,
         tag: Vec<u8>,
@@ -190,7 +190,7 @@ impl DecryptOp {
             seq,
             typ,
             version,
-            explicit_nonce,
+            nonce_public,
             ciphertext,
             aad,
             tag,

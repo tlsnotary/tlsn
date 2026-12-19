@@ -15,3 +15,33 @@ pub(crate) fn is_transport_gone(err: &io::Error) -> bool {
             | io::ErrorKind::NotConnected
     )
 }
+
+#[cfg(test)]
+mod tests {
+    use super::is_transport_gone;
+    use std::io;
+
+    #[test]
+    fn classifies_gone_transport_errors() {
+        for kind in [
+            io::ErrorKind::BrokenPipe,
+            io::ErrorKind::ConnectionReset,
+            io::ErrorKind::ConnectionAborted,
+            io::ErrorKind::NotConnected,
+        ] {
+            assert!(is_transport_gone(&io::Error::from(kind)), "{kind:?}");
+        }
+    }
+
+    #[test]
+    fn leaves_other_transport_errors_alone() {
+        for kind in [
+            io::ErrorKind::WouldBlock,
+            io::ErrorKind::TimedOut,
+            io::ErrorKind::UnexpectedEof,
+            io::ErrorKind::Other,
+        ] {
+            assert!(!is_transport_gone(&io::Error::from(kind)), "{kind:?}");
+        }
+    }
+}

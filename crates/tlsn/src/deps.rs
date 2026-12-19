@@ -1,5 +1,5 @@
-use crate::Error;
-use mpc_tls::SessionKeys;
+use crate::{Error, keys::TlsKeys};
+use mpc_tls::SessionKeysVersion;
 use mpz_common::Context;
 use tlsn_core::config::{
     Curve as CoreCurve,
@@ -69,7 +69,9 @@ fn build_mpc_tls_config(config: &MpcTlsConfig) -> mpc_tls::Config {
         .defer_decryption(config.defer_decryption_from_start())
         .max_sent(config.max_sent_data())
         .max_recv_online(config.max_recv_data_online())
-        .max_recv(config.max_recv_data());
+        .max_recv(config.max_recv_data())
+        .tls_version(config.tls_version())
+        .handshake_flight_timeout(config.handshake_flight_timeout());
 
     if let Some(max_sent_records) = config.max_sent_records() {
         builder.max_sent_records(max_sent_records);
@@ -91,20 +93,56 @@ fn build_mpc_tls_config(config: &MpcTlsConfig) -> mpc_tls::Config {
     builder.build().unwrap()
 }
 
-fn translate_keys<Mpc, Zk>(keys: &mut SessionKeys, vm: &Deap<Mpc, Zk>) {
-    keys.client_write_key = vm
-        .translate(keys.client_write_key)
-        .expect("VM memory should be consistent");
-    keys.client_write_iv = vm
-        .translate(keys.client_write_iv)
-        .expect("VM memory should be consistent");
-    keys.server_write_key = vm
-        .translate(keys.server_write_key)
-        .expect("VM memory should be consistent");
-    keys.server_write_iv = vm
-        .translate(keys.server_write_iv)
-        .expect("VM memory should be consistent");
-    keys.server_write_mac_key = vm
-        .translate(keys.server_write_mac_key)
-        .expect("VM memory should be consistent");
+fn translate_keys<Mpc, Zk>(keys: &mut SessionKeysVersion, vm: &Deap<Mpc, Zk>) {
+    match keys {
+        SessionKeysVersion::V1_2(keys) => {
+            keys.client_write_key = vm
+                .translate(keys.client_write_key)
+                .expect("VM memory should be consistent");
+            keys.client_write_iv = vm
+                .translate(keys.client_write_iv)
+                .expect("VM memory should be consistent");
+            keys.server_write_key = vm
+                .translate(keys.server_write_key)
+                .expect("VM memory should be consistent");
+            keys.server_write_iv = vm
+                .translate(keys.server_write_iv)
+                .expect("VM memory should be consistent");
+            keys.server_write_mac_key = vm
+                .translate(keys.server_write_mac_key)
+                .expect("VM memory should be consistent");
+        }
+        SessionKeysVersion::V1_3(keys) => {
+            keys.client_write_key = vm
+                .translate(keys.client_write_key)
+                .expect("VM memory should be consistent");
+            keys.client_write_iv = vm
+                .translate(keys.client_write_iv)
+                .expect("VM memory should be consistent");
+            keys.server_write_key = vm
+                .translate(keys.server_write_key)
+                .expect("VM memory should be consistent");
+            keys.server_write_iv = vm
+                .translate(keys.server_write_iv)
+                .expect("VM memory should be consistent");
+            keys.server_write_mac_key = vm
+                .translate(keys.server_write_mac_key)
+                .expect("VM memory should be consistent");
+        }
+    }
+}
+
+/// Wraps the versioned session keys in the handle consumed by the record
+/// proofs.
+pub(crate) fn into_tls_keys(keys: SessionKeysVersion) -> TlsKeys {
+    match keys {
+        SessionKeysVersion::V1_2(keys) => TlsKeys::V1_2(keys),
+        SessionKeysVersion::V1_3(keys) => TlsKeys::V1_3 {
+            client_write_key: keys.client_write_key,
+            client_write_iv: keys.client_write_iv,
+            server_write_key: keys.server_write_key,
+            server_write_iv: keys.server_write_iv,
+            server_write_mac_key: keys.server_write_mac_key,
+        },
+    }
 }

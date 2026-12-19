@@ -60,26 +60,26 @@ tlsn-sdk-core = { path = "crates/sdk-core" }
 tlsn-wasm = { path = "crates/wasm" }
 tlsn = { path = "crates/tlsn" }
 
-mpz-circuits = { git = "https://github.com/tlsnotary/mpz2", rev = "f89ee690133a860851edd1ed4ee6a23cd8d9bfa1" }
-mpz-memory-core = { git = "https://github.com/tlsnotary/mpz2", rev = "f89ee690133a860851edd1ed4ee6a23cd8d9bfa1" }
-mpz-common = { git = "https://github.com/tlsnotary/mpz2", rev = "f89ee690133a860851edd1ed4ee6a23cd8d9bfa1" }
-mpz-core = { git = "https://github.com/tlsnotary/mpz2", rev = "f89ee690133a860851edd1ed4ee6a23cd8d9bfa1" }
-mpz-vm-core = { git = "https://github.com/tlsnotary/mpz2", rev = "f89ee690133a860851edd1ed4ee6a23cd8d9bfa1" }
-mpz-garble = { git = "https://github.com/tlsnotary/mpz2", rev = "f89ee690133a860851edd1ed4ee6a23cd8d9bfa1" }
-mpz-garble-core = { git = "https://github.com/tlsnotary/mpz2", rev = "f89ee690133a860851edd1ed4ee6a23cd8d9bfa1" }
-mpz-ole = { git = "https://github.com/tlsnotary/mpz2", rev = "f89ee690133a860851edd1ed4ee6a23cd8d9bfa1" }
-mpz-ot = { git = "https://github.com/tlsnotary/mpz2", rev = "f89ee690133a860851edd1ed4ee6a23cd8d9bfa1" }
-mpz-share-conversion = { git = "https://github.com/tlsnotary/mpz2", rev = "f89ee690133a860851edd1ed4ee6a23cd8d9bfa1" }
-mpz-fields = { git = "https://github.com/tlsnotary/mpz2", rev = "f89ee690133a860851edd1ed4ee6a23cd8d9bfa1" }
-mpz-zk = { git = "https://github.com/tlsnotary/mpz2", rev = "f89ee690133a860851edd1ed4ee6a23cd8d9bfa1" }
-mpz-hash = { git = "https://github.com/tlsnotary/mpz2", rev = "f89ee690133a860851edd1ed4ee6a23cd8d9bfa1", default-features = false }
-mpz-ideal-vm = { git = "https://github.com/tlsnotary/mpz2", rev = "f89ee690133a860851edd1ed4ee6a23cd8d9bfa1" }
+mpz-circuits = { git = "https://github.com/tlsnotary/mpz2", rev = "8354b77c5b63c8b51561cbf4edecf66debd4293e" }
+mpz-memory-core = { git = "https://github.com/tlsnotary/mpz2", rev = "8354b77c5b63c8b51561cbf4edecf66debd4293e" }
+mpz-common = { git = "https://github.com/tlsnotary/mpz2", rev = "8354b77c5b63c8b51561cbf4edecf66debd4293e" }
+mpz-core = { git = "https://github.com/tlsnotary/mpz2", rev = "8354b77c5b63c8b51561cbf4edecf66debd4293e" }
+mpz-vm-core = { git = "https://github.com/tlsnotary/mpz2", rev = "8354b77c5b63c8b51561cbf4edecf66debd4293e" }
+mpz-garble = { git = "https://github.com/tlsnotary/mpz2", rev = "8354b77c5b63c8b51561cbf4edecf66debd4293e" }
+mpz-garble-core = { git = "https://github.com/tlsnotary/mpz2", rev = "8354b77c5b63c8b51561cbf4edecf66debd4293e" }
+mpz-ole = { git = "https://github.com/tlsnotary/mpz2", rev = "8354b77c5b63c8b51561cbf4edecf66debd4293e" }
+mpz-ot = { git = "https://github.com/tlsnotary/mpz2", rev = "8354b77c5b63c8b51561cbf4edecf66debd4293e" }
+mpz-share-conversion = { git = "https://github.com/tlsnotary/mpz2", rev = "8354b77c5b63c8b51561cbf4edecf66debd4293e" }
+mpz-fields = { git = "https://github.com/tlsnotary/mpz2", rev = "8354b77c5b63c8b51561cbf4edecf66debd4293e" }
+mpz-zk = { git = "https://github.com/tlsnotary/mpz2", rev = "8354b77c5b63c8b51561cbf4edecf66debd4293e" }
+mpz-hash = { git = "https://github.com/tlsnotary/mpz2", rev = "8354b77c5b63c8b51561cbf4edecf66debd4293e", default-features = false }
+mpz-ideal-vm = { git = "https://github.com/tlsnotary/mpz2", rev = "8354b77c5b63c8b51561cbf4edecf66debd4293e" }
 
-futures-plex = { git = "https://github.com/tlsnotary/tlsn-utils", rev = "3e4c31e9e40f514f0fe534daa3189d00e12c7a17" }
+futures-plex = { git = "https://github.com/tlsnotary/tlsn-utils", rev = "400150046c6a888f9b9253a737a88aa2c19694b0" }
 rangeset = { version = "0.4" }
 serio = { version = "0.2" }
-spansy = { git = "https://github.com/tlsnotary/tlsn-utils", rev = "e2f31e6a30bc5d1641ed6407fb1a38a595e523ce" }
-websocket-relay = { git = "https://github.com/tlsnotary/tlsn-utils", rev = "e2f31e6a30bc5d1641ed6407fb1a38a595e523ce" }
+spansy = { git = "https://github.com/tlsnotary/tlsn-utils", rev = "400150046c6a888f9b9253a737a88aa2c19694b0" }
+websocket-relay = { git = "https://github.com/tlsnotary/tlsn-utils", rev = "400150046c6a888f9b9253a737a88aa2c19694b0" }
 
 aead = { version = "0.4" }
 aes = { version = "0.8" }
@@ -102,6 +102,7 @@ derive_builder = { version = "0.12" }
 enum-try-as-inner = { version = "0.1" }
 futures = { version = "0.3" }
 futures-rustls = { version = "0.25" }
+futures-timer = { version = "3" }
 generic-array = { version = "0.14" }
 ghash = { version = "0.5" }
 hex = { version = "0.4" }

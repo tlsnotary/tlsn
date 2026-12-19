@@ -206,6 +206,48 @@ mod tests {
     use super::*;
 
     #[test]
+    fn test_p256_ecdh_roundtrip() {
+        type P256 = mpz_fields::p256::P256;
+
+        let a = P256::random_secret();
+        let b = P256::random_secret();
+        let a_pub = P256::public_key(&a);
+        let b_pub = P256::public_key(&b);
+
+        let [ax, ay] = P256::ecdh_coords(&a, &b_pub).unwrap();
+        let [bx, by] = P256::ecdh_coords(&b, &a_pub).unwrap();
+        assert_eq!(ax, bx);
+        assert_eq!(ay, by);
+
+        let shared = p256::ecdh::diffie_hellman(a.to_nonzero_scalar(), b_pub.as_affine());
+        assert_eq!(
+            ax.to_be_bytes().as_slice(),
+            shared.raw_secret_bytes().as_slice()
+        );
+
+        let bytes = P256::key_to_sec1(&a_pub);
+        let parsed = P256::key_from_sec1(&bytes).unwrap();
+        assert_eq!(a_pub, parsed);
+
+        let combined = P256::key_combine(&a_pub, &b_pub).unwrap();
+        let expected_combined =
+            P256PublicKey::from_affine((a_pub.to_projective() + b_pub.to_projective()).to_affine())
+                .unwrap();
+        assert_eq!(combined, expected_combined);
+    }
+
+    #[test]
+    fn test_field_key_parsing_errors() {
+        type P256 = mpz_fields::p256::P256;
+        type P384 = mpz_fields::p384::P384;
+
+        assert!(P256::from_be_bytes(&[0u8; 31]).is_err());
+        assert!(P384::from_be_bytes(&[0u8; 47]).is_err());
+        assert!(P256::key_from_sec1(&[0u8; 5]).is_err());
+        assert!(P384::key_from_sec1(&[0u8; 5]).is_err());
+    }
+
+    #[test]
     fn test_p384_ecdh_roundtrip() {
         type P384 = mpz_fields::p384::P384;
 

@@ -74,6 +74,7 @@ mod deps;
 mod error;
 mod future;
 pub(crate) mod ghash;
+mod keys;
 pub(crate) mod map;
 pub(crate) mod msg;
 pub mod prover;
@@ -97,7 +98,7 @@ pub use tlsn_mux::Stream;
 /// Result type.
 pub type Result<T, E = Error> = core::result::Result<T, E>;
 
-use mpc_tls::SessionKeys;
+use crate::keys::TlsKeys;
 use semver::Version;
 use std::sync::LazyLock;
 use tlsn_core::{
@@ -126,7 +127,7 @@ pub(crate) enum Role {
 
 /// Output of a TLS session.
 pub(crate) struct TlsOutput {
-    pub(crate) keys: SessionKeys,
+    pub(crate) keys: TlsKeys,
     pub(crate) tls_transcript: TlsTranscript,
 }
 

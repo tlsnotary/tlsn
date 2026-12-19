@@ -571,6 +571,12 @@ where
     }
 
     #[instrument(level = "debug", skip_all, err)]
+    fn local_key(&self) -> Result<KePublicKey, KeyExchangeError> {
+        let key = F::public_key(&self.private_key);
+        Ok(KePublicKey::new(F::CURVE, F::key_to_sec1(&key)))
+    }
+
+    #[instrument(level = "debug", skip_all, err)]
     fn client_key(&self) -> Result<KePublicKey, KeyExchangeError> {
         let key = self.client_key_impl()?;
         Ok(KePublicKey::new(F::CURVE, F::key_to_sec1(&key)))

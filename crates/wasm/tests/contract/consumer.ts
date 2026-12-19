@@ -29,6 +29,7 @@ const proverConfig: ProverConfig = {
     max_recv_records_online: undefined,
     defer_decryption_from_start: undefined,
     network: "Bandwidth",
+    tls_version: undefined,
     client_auth: undefined,
     root_certs: undefined,
 };

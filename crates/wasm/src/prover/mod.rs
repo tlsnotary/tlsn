@@ -229,6 +229,13 @@ fn convert_prover_config(config: ProverConfig) -> Result<CoreProverConfig> {
         crate::prover::config::ProverMode::Proxy => tlsn_sdk_core::ProverMode::Proxy,
     });
 
+    if let Some(tls_version) = config.tls_version {
+        builder = builder.tls_version(match tls_version {
+            TlsVersion::V1_2 => tlsn_sdk_core::TlsVersion::V1_2,
+            TlsVersion::V1_3 => tlsn_sdk_core::TlsVersion::V1_3,
+        });
+    }
+
     if let Some(value) = config.max_sent_records {
         builder = builder.max_sent_records(value);
     }
@@ -350,4 +357,84 @@ fn convert_reveal(reveal: Reveal) -> tlsn_sdk_core::Reveal {
     core_reveal = core_reveal.server_identity(reveal.server_identity);
 
     core_reveal
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{ProverConfig, convert_prover_config};
+    use crate::prover::config::ProverMode;
+    use crate::session::SessionOptions;
+    use crate::types::{NetworkSetting, TlsVersion};
+    use wasm_bindgen_test::wasm_bindgen_test;
+
+    fn config(tls_version: Option<TlsVersion>) -> ProverConfig {
+        ProverConfig {
+            server_name: "example.com".to_string(),
+            mode: ProverMode::Mpc,
+            max_sent_data: 1024,
+            max_sent_records: None,
+            max_recv_data_online: None,
+            max_recv_data: 2048,
+            max_recv_records_online: None,
+            defer_decryption_from_start: None,
+            network: NetworkSetting::Latency,
+            tls_version,
+            client_auth: None,
+            root_certs: None,
+            session: SessionOptions::default(),
+        }
+    }
+
+    #[wasm_bindgen_test]
+    fn converts_tls_version_and_defaults_to_tls_1_2() {
+        let default = convert_prover_config(config(None)).unwrap();
+        assert_eq!(default.tls_version, tlsn_sdk_core::TlsVersion::V1_2);
+
+        let v12 = convert_prover_config(config(Some(TlsVersion::V1_2))).unwrap();
+        assert_eq!(v12.tls_version, tlsn_sdk_core::TlsVersion::V1_2);
+
+        let v13 = convert_prover_config(config(Some(TlsVersion::V1_3))).unwrap();
+        assert_eq!(v13.tls_version, tlsn_sdk_core::TlsVersion::V1_3);
+    }
+
+    #[wasm_bindgen_test]
+    fn converts_prover_options() {
+        let mut cfg = config(Some(TlsVersion::V1_3));
+        cfg.mode = ProverMode::Proxy;
+        cfg.max_sent_records = Some(3);
+        cfg.max_recv_data_online = Some(4);
+        cfg.max_recv_records_online = Some(5);
+        cfg.defer_decryption_from_start = Some(true);
+        cfg.network = NetworkSetting::Bandwidth;
+        cfg.client_auth = Some((vec![vec![1, 2]], vec![3, 4]));
+        cfg.session = SessionOptions {
+            max_num_streams: Some(2048),
+            ..Default::default()
+        };
+
+        let core = convert_prover_config(cfg).unwrap();
+        assert_eq!(core.server_name, "example.com");
+        assert_eq!(core.mode, tlsn_sdk_core::ProverMode::Proxy);
+        assert_eq!(core.max_sent_data, 1024);
+        assert_eq!(core.max_sent_records, Some(3));
+        assert_eq!(core.max_recv_data_online, Some(4));
+        assert_eq!(core.max_recv_data, 2048);
+        assert_eq!(core.max_recv_records_online, Some(5));
+        assert_eq!(core.defer_decryption_from_start, Some(true));
+        assert_eq!(core.network, tlsn_sdk_core::NetworkSetting::Bandwidth);
+        assert_eq!(core.tls_version, tlsn_sdk_core::TlsVersion::V1_3);
+        assert_eq!(core.session.max_num_streams, Some(2048));
+
+        let auth = core.client_auth.expect("client auth should be set");
+        assert_eq!(auth.certs, vec![vec![1, 2]]);
+        assert_eq!(auth.key, vec![3, 4]);
+    }
+
+    #[wasm_bindgen_test]
+    fn rejects_invalid_root_certificate() {
+        let mut cfg = config(None);
+        cfg.root_certs = Some(vec![vec![0, 1, 2]]);
+
+        assert!(convert_prover_config(cfg).is_err());
+    }
 }
