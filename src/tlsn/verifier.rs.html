@@ -1,4 +1,4 @@
-<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1.0"><meta name="generator" content="rustdoc"><meta name="description" content="Source of the Rust file `crates/tlsn/src/verifier.rs`."><title>verifier.rs - source</title><script>if(window.location.protocol!=="file:")document.head.insertAdjacentHTML("beforeend","SourceSerif4-Regular-6b053e98.ttf.woff2,FiraSans-Italic-81dc35de.woff2,FiraSans-Regular-0fe48ade.woff2,FiraSans-MediumItalic-ccf7e434.woff2,FiraSans-Medium-e1aa3f0a.woff2,SourceCodePro-Regular-8badfe75.ttf.woff2,SourceCodePro-Semibold-aa29a496.ttf.woff2".split(",").map(f=>`<link rel="preload" as="font" type="font/woff2"href="../../static.files/${f}">`).join(""))</script><link rel="stylesheet" href="../../static.files/normalize-9960930a.css"><link rel="stylesheet" href="../../static.files/rustdoc-1e18a8e7.css"><meta name="rustdoc-vars" data-root-path="../../" data-static-root-path="../../static.files/" data-current-crate="tlsn" data-themes="" data-resource-suffix="" data-rustdoc-version="1.102.0-nightly (781473635 2026-12-17)" data-channel="nightly" data-search-js="search-085293d4.js" data-stringdex-js="stringdex-b5109af9.js" data-settings-js="settings-9b351432.js" ><script src="../../static.files/storage-41dd4d93.js"></script><script defer src="../../static.files/src-script-813739b1.js"></script><script defer src="../../src-files.js"></script><script defer src="../../static.files/main-419f3a3f.js"></script><noscript><link rel="stylesheet" href="../../static.files/noscript-101b5a15.css"></noscript><link rel="alternate icon" type="image/png" href="../../static.files/favicon-32x32-eab170b8.png"><link rel="icon" type="image/svg+xml" href="../../static.files/favicon-044be391.svg"></head><body class="rustdoc src"><a class="skip-main-content" href="#main-content">Skip to main content</a><!--[if lte IE 11]><div class="warning">This old browser is unsupported and will most likely display funky things.</div><![endif]--><nav class="sidebar"><div class="src-sidebar-title"><h2>Files</h2></div></nav><div class="sidebar-resizer" title="Drag to resize sidebar"></div><main><section id="main-content" class="content" tabindex="-1"><div class="main-heading"><h1><div class="sub-heading">tlsn/</div>verifier.rs</h1><rustdoc-toolbar></rustdoc-toolbar></div><div class="example-wrap digits-3"><pre class="rust"><code><a href=#1 id=1 data-nosnippet>1</a><span class="doccomment">//! Verifier.
+<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1.0"><meta name="generator" content="rustdoc"><meta name="description" content="Source of the Rust file `crates/tlsn/src/verifier.rs`."><title>verifier.rs - source</title><script>if(window.location.protocol!=="file:")document.head.insertAdjacentHTML("beforeend","SourceSerif4-Regular-6b053e98.ttf.woff2,FiraSans-Italic-81dc35de.woff2,FiraSans-Regular-0fe48ade.woff2,FiraSans-MediumItalic-ccf7e434.woff2,FiraSans-Medium-e1aa3f0a.woff2,SourceCodePro-Regular-8badfe75.ttf.woff2,SourceCodePro-Semibold-aa29a496.ttf.woff2".split(",").map(f=>`<link rel="preload" as="font" type="font/woff2"href="../../static.files/${f}">`).join(""))</script><link rel="stylesheet" href="../../static.files/normalize-9960930a.css"><link rel="stylesheet" href="../../static.files/rustdoc-1e18a8e7.css"><meta name="rustdoc-vars" data-root-path="../../" data-static-root-path="../../static.files/" data-current-crate="tlsn" data-themes="" data-resource-suffix="" data-rustdoc-version="1.103.0-nightly (f80689d74 2026-12-18)" data-channel="nightly" data-search-js="search-085293d4.js" data-stringdex-js="stringdex-b5109af9.js" data-settings-js="settings-9b351432.js" ><script src="../../static.files/storage-41dd4d93.js"></script><script defer src="../../static.files/src-script-813739b1.js"></script><script defer src="../../src-files.js"></script><script defer src="../../static.files/main-419f3a3f.js"></script><noscript><link rel="stylesheet" href="../../static.files/noscript-101b5a15.css"></noscript><link rel="alternate icon" type="image/png" href="../../static.files/favicon-32x32-eab170b8.png"><link rel="icon" type="image/svg+xml" href="../../static.files/favicon-044be391.svg"></head><body class="rustdoc src"><a class="skip-main-content" href="#main-content">Skip to main content</a><!--[if lte IE 11]><div class="warning">This old browser is unsupported and will most likely display funky things.</div><![endif]--><nav class="sidebar"><div class="src-sidebar-title"><h2>Files</h2></div></nav><div class="sidebar-resizer" title="Drag to resize sidebar"></div><main><section id="main-content" class="content" tabindex="-1"><div class="main-heading"><h1><div class="sub-heading">tlsn/</div>verifier.rs</h1><rustdoc-toolbar></rustdoc-toolbar></div><div class="example-wrap digits-3"><pre class="rust"><code><a href=#1 id=1 data-nosnippet>1</a><span class="doccomment">//! Verifier.
 <a href=#2 id=2 data-nosnippet>2</a>
 <a href=#3 id=3 data-nosnippet>3</a></span><span class="kw">pub mod </span>state;
 <a href=#4 id=4 data-nosnippet>4</a><span class="kw">mod </span>verify;
@@ -29,7 +29,7 @@
 <a href=#29 id=29 data-nosnippet>29</a>        tls_commit::{TlsCommitConfig, mpc::MpcTlsConfig, proxy::ProxyTlsConfig},
 <a href=#30 id=30 data-nosnippet>30</a>        verifier::VerifierConfig,
 <a href=#31 id=31 data-nosnippet>31</a>    },
-<a href=#32 id=32 data-nosnippet>32</a>    connection::{ConnectionInfo, ServerName},
+<a href=#32 id=32 data-nosnippet>32</a>    connection::{ConnectionInfo, ServerName, TlsVersion},
 <a href=#33 id=33 data-nosnippet>33</a>    transcript::TlsTranscript,
 <a href=#34 id=34 data-nosnippet>34</a>};
 <a href=#35 id=35 data-nosnippet>35</a><span class="kw">use </span>tlsn_mux::Handle;
@@ -275,471 +275,537 @@
 <a href=#275 id=275 data-nosnippet>275</a>            .expect(<span class="string">"vm should have only 1 reference"</span>)
 <a href=#276 id=276 data-nosnippet>276</a>            .into_inner()
 <a href=#277 id=277 data-nosnippet>277</a>            .into_inner();
-<a href=#278 id=278 data-nosnippet>278</a>        <span class="kw">let </span>keys = keys.expect(<span class="string">"keys should be available"</span>);
-<a href=#279 id=279 data-nosnippet>279</a>
-<a href=#280 id=280 data-nosnippet>280</a>        <span class="comment">// Prepare for the prover to prove tag verification of the received
-<a href=#281 id=281 data-nosnippet>281</a>        // records.
-<a href=#282 id=282 data-nosnippet>282</a>        </span><span class="kw">let </span>tag_proof = verify_tags(
-<a href=#283 id=283 data-nosnippet>283</a>            <span class="kw-2">&amp;mut </span>vm,
-<a href=#284 id=284 data-nosnippet>284</a>            (keys.server_write_key, keys.server_write_iv),
-<a href=#285 id=285 data-nosnippet>285</a>            keys.server_write_mac_key,
-<a href=#286 id=286 data-nosnippet>286</a>            tls_transcript.version(),
-<a href=#287 id=287 data-nosnippet>287</a>            tls_transcript.recv().to_vec(),
-<a href=#288 id=288 data-nosnippet>288</a>        )
-<a href=#289 id=289 data-nosnippet>289</a>        .map_err(|e| {
-<a href=#290 id=290 data-nosnippet>290</a>            Error::internal()
-<a href=#291 id=291 data-nosnippet>291</a>                .with_msg(<span class="string">"tag verification setup failed"</span>)
-<a href=#292 id=292 data-nosnippet>292</a>                .with_source(e)
-<a href=#293 id=293 data-nosnippet>293</a>        })<span class="question-mark">?</span>;
-<a href=#294 id=294 data-nosnippet>294</a>
-<a href=#295 id=295 data-nosnippet>295</a>        vm.execute_all(<span class="kw-2">&amp;mut </span>ctx).<span class="kw">await</span>.map_err(|e| {
-<a href=#296 id=296 data-nosnippet>296</a>            Error::internal()
-<a href=#297 id=297 data-nosnippet>297</a>                .with_msg(<span class="string">"tag verification zk execution failed"</span>)
-<a href=#298 id=298 data-nosnippet>298</a>                .with_source(e)
-<a href=#299 id=299 data-nosnippet>299</a>        })<span class="question-mark">?</span>;
-<a href=#300 id=300 data-nosnippet>300</a>
-<a href=#301 id=301 data-nosnippet>301</a>        <span class="comment">// Verify the tags.
-<a href=#302 id=302 data-nosnippet>302</a>        // After the verification, the entire TLS trancript becomes
-<a href=#303 id=303 data-nosnippet>303</a>        // authenticated from the verifier's perspective.
-<a href=#304 id=304 data-nosnippet>304</a>        </span>tag_proof.verify().map_err(|e| {
-<a href=#305 id=305 data-nosnippet>305</a>            Error::internal()
-<a href=#306 id=306 data-nosnippet>306</a>                .with_msg(<span class="string">"tag verification failed"</span>)
-<a href=#307 id=307 data-nosnippet>307</a>                .with_source(e)
-<a href=#308 id=308 data-nosnippet>308</a>        })<span class="question-mark">?</span>;
-<a href=#309 id=309 data-nosnippet>309</a>
-<a href=#310 id=310 data-nosnippet>310</a>        <span class="macro">debug!</span>(<span class="string">"verified tags successfully"</span>);
-<a href=#311 id=311 data-nosnippet>311</a>
-<a href=#312 id=312 data-nosnippet>312</a>        <span class="prelude-val">Ok</span>(Verifier {
-<a href=#313 id=313 data-nosnippet>313</a>            config: <span class="self">self</span>.config,
-<a href=#314 id=314 data-nosnippet>314</a>            span: <span class="self">self</span>.span,
-<a href=#315 id=315 data-nosnippet>315</a>            ctx: <span class="prelude-val">Some</span>(ctx),
-<a href=#316 id=316 data-nosnippet>316</a>            mux_handle: <span class="self">self</span>.mux_handle,
-<a href=#317 id=317 data-nosnippet>317</a>            closure: <span class="self">self</span>.closure,
-<a href=#318 id=318 data-nosnippet>318</a>            state: state::Committed {
-<a href=#319 id=319 data-nosnippet>319</a>                vm,
-<a href=#320 id=320 data-nosnippet>320</a>                keys,
-<a href=#321 id=321 data-nosnippet>321</a>                tls_transcript,
-<a href=#322 id=322 data-nosnippet>322</a>            },
-<a href=#323 id=323 data-nosnippet>323</a>        })
-<a href=#324 id=324 data-nosnippet>324</a>    }
-<a href=#325 id=325 data-nosnippet>325</a>}
-<a href=#326 id=326 data-nosnippet>326</a>
-<a href=#327 id=327 data-nosnippet>327</a><span class="kw">type </span>ProxyForwardFuture&lt;<span class="lifetime">'a</span>&gt; =
-<a href=#328 id=328 data-nosnippet>328</a>    std::pin::Pin&lt;Box&lt;<span class="kw">dyn </span>std::future::Future&lt;Output = std::io::Result&lt;()&gt;&gt; + Send + <span class="lifetime">'a</span>&gt;&gt;;
-<a href=#329 id=329 data-nosnippet>329</a><span class="kw">type </span>FusedProxyForward&lt;<span class="lifetime">'a</span>&gt; = futures::future::Fuse&lt;ProxyForwardFuture&lt;<span class="lifetime">'a</span>&gt;&gt;;
-<a href=#330 id=330 data-nosnippet>330</a>
-<a href=#331 id=331 data-nosnippet>331</a><span class="doccomment">/// The first event observed while forwarding proxy traffic.
-<a href=#332 id=332 data-nosnippet>332</a></span><span class="kw">enum </span>FirstProxyEvent&lt;<span class="lifetime">'a</span>&gt; {
-<a href=#333 id=333 data-nosnippet>333</a>    <span class="doccomment">/// The prover signalled that the server read side is finished.
-<a href=#334 id=334 data-nosnippet>334</a>    </span>Finished(
-<a href=#335 id=335 data-nosnippet>335</a>        <span class="prelude-ty">Result</span>&lt;ProxyFinished&gt;,
-<a href=#336 id=336 data-nosnippet>336</a>        FusedProxyForward&lt;<span class="lifetime">'a</span>&gt;,
+<a href=#278 id=278 data-nosnippet>278</a>        <span class="comment">// Wrap the versioned `mpc_tls` keys in the handle shared with proxy
+<a href=#279 id=279 data-nosnippet>279</a>        // mode so `state::Committed` carries a single key type.
+<a href=#280 id=280 data-nosnippet>280</a>        </span><span class="kw">let </span>keys = <span class="kw">crate</span>::deps::into_tls_keys(keys.expect(<span class="string">"keys should be available"</span>));
+<a href=#281 id=281 data-nosnippet>281</a>
+<a href=#282 id=282 data-nosnippet>282</a>        <span class="comment">// Prepare for the prover to prove tag verification of the received
+<a href=#283 id=283 data-nosnippet>283</a>        // records.
+<a href=#284 id=284 data-nosnippet>284</a>        </span><span class="kw">let </span>tag_proof = verify_tags(
+<a href=#285 id=285 data-nosnippet>285</a>            <span class="kw-2">&amp;mut </span>vm,
+<a href=#286 id=286 data-nosnippet>286</a>            keys.recv_tag_key_iv(),
+<a href=#287 id=287 data-nosnippet>287</a>            keys.server_write_mac_key(),
+<a href=#288 id=288 data-nosnippet>288</a>            tls_transcript.recv().to_vec(),
+<a href=#289 id=289 data-nosnippet>289</a>        )
+<a href=#290 id=290 data-nosnippet>290</a>        .map_err(|e| {
+<a href=#291 id=291 data-nosnippet>291</a>            Error::internal()
+<a href=#292 id=292 data-nosnippet>292</a>                .with_msg(<span class="string">"tag verification setup failed"</span>)
+<a href=#293 id=293 data-nosnippet>293</a>                .with_source(e)
+<a href=#294 id=294 data-nosnippet>294</a>        })<span class="question-mark">?</span>;
+<a href=#295 id=295 data-nosnippet>295</a>
+<a href=#296 id=296 data-nosnippet>296</a>        vm.execute_all(<span class="kw-2">&amp;mut </span>ctx).<span class="kw">await</span>.map_err(|e| {
+<a href=#297 id=297 data-nosnippet>297</a>            Error::internal()
+<a href=#298 id=298 data-nosnippet>298</a>                .with_msg(<span class="string">"tag verification zk execution failed"</span>)
+<a href=#299 id=299 data-nosnippet>299</a>                .with_source(e)
+<a href=#300 id=300 data-nosnippet>300</a>        })<span class="question-mark">?</span>;
+<a href=#301 id=301 data-nosnippet>301</a>
+<a href=#302 id=302 data-nosnippet>302</a>        <span class="comment">// Verify the tags.
+<a href=#303 id=303 data-nosnippet>303</a>        // After the verification, the entire TLS trancript becomes
+<a href=#304 id=304 data-nosnippet>304</a>        // authenticated from the verifier's perspective.
+<a href=#305 id=305 data-nosnippet>305</a>        </span>tag_proof.verify().map_err(|e| {
+<a href=#306 id=306 data-nosnippet>306</a>            Error::internal()
+<a href=#307 id=307 data-nosnippet>307</a>                .with_msg(<span class="string">"tag verification failed"</span>)
+<a href=#308 id=308 data-nosnippet>308</a>                .with_source(e)
+<a href=#309 id=309 data-nosnippet>309</a>        })<span class="question-mark">?</span>;
+<a href=#310 id=310 data-nosnippet>310</a>
+<a href=#311 id=311 data-nosnippet>311</a>        <span class="macro">debug!</span>(<span class="string">"verified tags successfully"</span>);
+<a href=#312 id=312 data-nosnippet>312</a>
+<a href=#313 id=313 data-nosnippet>313</a>        <span class="prelude-val">Ok</span>(Verifier {
+<a href=#314 id=314 data-nosnippet>314</a>            config: <span class="self">self</span>.config,
+<a href=#315 id=315 data-nosnippet>315</a>            span: <span class="self">self</span>.span,
+<a href=#316 id=316 data-nosnippet>316</a>            ctx: <span class="prelude-val">Some</span>(ctx),
+<a href=#317 id=317 data-nosnippet>317</a>            mux_handle: <span class="self">self</span>.mux_handle,
+<a href=#318 id=318 data-nosnippet>318</a>            closure: <span class="self">self</span>.closure,
+<a href=#319 id=319 data-nosnippet>319</a>            state: state::Committed {
+<a href=#320 id=320 data-nosnippet>320</a>                vm,
+<a href=#321 id=321 data-nosnippet>321</a>                keys,
+<a href=#322 id=322 data-nosnippet>322</a>                tls_transcript,
+<a href=#323 id=323 data-nosnippet>323</a>            },
+<a href=#324 id=324 data-nosnippet>324</a>        })
+<a href=#325 id=325 data-nosnippet>325</a>    }
+<a href=#326 id=326 data-nosnippet>326</a>}
+<a href=#327 id=327 data-nosnippet>327</a>
+<a href=#328 id=328 data-nosnippet>328</a><span class="kw">type </span>ProxyForwardFuture&lt;<span class="lifetime">'a</span>&gt; =
+<a href=#329 id=329 data-nosnippet>329</a>    std::pin::Pin&lt;Box&lt;<span class="kw">dyn </span>std::future::Future&lt;Output = std::io::Result&lt;()&gt;&gt; + Send + <span class="lifetime">'a</span>&gt;&gt;;
+<a href=#330 id=330 data-nosnippet>330</a><span class="kw">type </span>FusedProxyForward&lt;<span class="lifetime">'a</span>&gt; = futures::future::Fuse&lt;ProxyForwardFuture&lt;<span class="lifetime">'a</span>&gt;&gt;;
+<a href=#331 id=331 data-nosnippet>331</a>
+<a href=#332 id=332 data-nosnippet>332</a><span class="doccomment">/// The first event observed while forwarding proxy traffic.
+<a href=#333 id=333 data-nosnippet>333</a></span><span class="kw">enum </span>FirstProxyEvent&lt;<span class="lifetime">'a</span>&gt; {
+<a href=#334 id=334 data-nosnippet>334</a>    <span class="doccomment">/// The prover signalled that the server read side is finished.
+<a href=#335 id=335 data-nosnippet>335</a>    </span>Finished(
+<a href=#336 id=336 data-nosnippet>336</a>        <span class="prelude-ty">Result</span>&lt;ProxyFinished&gt;,
 <a href=#337 id=337 data-nosnippet>337</a>        FusedProxyForward&lt;<span class="lifetime">'a</span>&gt;,
-<a href=#338 id=338 data-nosnippet>338</a>    ),
-<a href=#339 id=339 data-nosnippet>339</a>    <span class="doccomment">/// p2s completed first; s2p remains.
-<a href=#340 id=340 data-nosnippet>340</a>    </span>ProverToServer(std::io::Result&lt;()&gt;, FusedProxyForward&lt;<span class="lifetime">'a</span>&gt;),
-<a href=#341 id=341 data-nosnippet>341</a>    <span class="doccomment">/// s2p completed first; p2s remains.
-<a href=#342 id=342 data-nosnippet>342</a>    </span>ServerToProver(std::io::Result&lt;()&gt;, FusedProxyForward&lt;<span class="lifetime">'a</span>&gt;),
-<a href=#343 id=343 data-nosnippet>343</a>}
-<a href=#344 id=344 data-nosnippet>344</a>
-<a href=#345 id=345 data-nosnippet>345</a><span class="kw">impl </span>Verifier&lt;state::CommitAccepted&lt;Proxy&gt;&gt; {
-<a href=#346 id=346 data-nosnippet>346</a>    <span class="doccomment">/// Runs the verifier until the TLS connection is closed.
-<a href=#347 id=347 data-nosnippet>347</a>    ///
-<a href=#348 id=348 data-nosnippet>348</a>    /// This method is used for proxy mode only.
-<a href=#349 id=349 data-nosnippet>349</a>    ///
-<a href=#350 id=350 data-nosnippet>350</a>    /// # Arguments
-<a href=#351 id=351 data-nosnippet>351</a>    ///
-<a href=#352 id=352 data-nosnippet>352</a>    /// * `server_socket` - The connection to the server. On TCP transports,
-<a href=#353 id=353 data-nosnippet>353</a>    ///   disable Nagle's algorithm; see [Performance](crate#performance).
-<a href=#354 id=354 data-nosnippet>354</a>    </span><span class="attr">#[instrument(parent = <span class="kw-2">&amp;</span><span class="self">self</span>.span, level = <span class="string">"info"</span>, skip_all, err)]
-<a href=#355 id=355 data-nosnippet>355</a>    </span><span class="kw">pub async fn </span>run&lt;T&gt;(<span class="self">self</span>, server_socket: T) -&gt; <span class="prelude-ty">Result</span>&lt;Verifier&lt;state::Committed&gt;&gt;
-<a href=#356 id=356 data-nosnippet>356</a>    <span class="kw">where
-<a href=#357 id=357 data-nosnippet>357</a>        </span>T: AsyncRead + AsyncWrite + Send + Unpin,
-<a href=#358 id=358 data-nosnippet>358</a>    {
-<a href=#359 id=359 data-nosnippet>359</a>        <span class="kw">let </span>closure = <span class="self">self</span>.closure.clone();
-<a href=#360 id=360 data-nosnippet>360</a>        <span class="kw">match </span>select(
-<a href=#361 id=361 data-nosnippet>361</a>            Box::pin(<span class="self">self</span>.run_inner(server_socket)),
-<a href=#362 id=362 data-nosnippet>362</a>            Box::pin(closure.closed()),
-<a href=#363 id=363 data-nosnippet>363</a>        )
-<a href=#364 id=364 data-nosnippet>364</a>        .<span class="kw">await
-<a href=#365 id=365 data-nosnippet>365</a>        </span>{
-<a href=#366 id=366 data-nosnippet>366</a>            Either::Left((result, <span class="kw">_</span>)) =&gt; result,
-<a href=#367 id=367 data-nosnippet>367</a>            Either::Right(<span class="kw">_</span>) =&gt; {
-<a href=#368 id=368 data-nosnippet>368</a>                <span class="prelude-val">Err</span>(Error::io().with_msg(<span class="string">"session closed while the verifier was running"</span>))
-<a href=#369 id=369 data-nosnippet>369</a>            }
-<a href=#370 id=370 data-nosnippet>370</a>        }
-<a href=#371 id=371 data-nosnippet>371</a>    }
-<a href=#372 id=372 data-nosnippet>372</a>
-<a href=#373 id=373 data-nosnippet>373</a>    <span class="kw">async fn </span>run_inner&lt;T&gt;(<span class="self">self</span>, server_socket: T) -&gt; <span class="prelude-ty">Result</span>&lt;Verifier&lt;state::Committed&gt;&gt;
-<a href=#374 id=374 data-nosnippet>374</a>    <span class="kw">where
-<a href=#375 id=375 data-nosnippet>375</a>        </span>T: AsyncRead + AsyncWrite + Send + Unpin,
-<a href=#376 id=376 data-nosnippet>376</a>    {
-<a href=#377 id=377 data-nosnippet>377</a>        <span class="kw">let </span>VerifierDeps::Proxy(deps) = <span class="self">self</span>.state.deps <span class="kw">else </span>{
-<a href=#378 id=378 data-nosnippet>378</a>            <span class="macro">unreachable!</span>(<span class="string">"proxy-tls received incorrect deps"</span>)
-<a href=#379 id=379 data-nosnippet>379</a>        };
-<a href=#380 id=380 data-nosnippet>380</a>        <span class="kw">let </span>VerifierProxyDeps { <span class="kw-2">mut </span>verifier, id } = deps;
-<a href=#381 id=381 data-nosnippet>381</a>
-<a href=#382 id=382 data-nosnippet>382</a>        <span class="kw">let </span><span class="kw-2">mut </span>sent_buf = Vec::new();
-<a href=#383 id=383 data-nosnippet>383</a>        <span class="kw">let </span><span class="kw-2">mut </span>recv_buf = Vec::new();
-<a href=#384 id=384 data-nosnippet>384</a>
-<a href=#385 id=385 data-nosnippet>385</a>        <span class="macro">info!</span>(<span class="string">"starting Proxy-TLS"</span>);
-<a href=#386 id=386 data-nosnippet>386</a>
-<a href=#387 id=387 data-nosnippet>387</a>        <span class="kw">let </span><span class="kw-2">mut </span>proxy_id = PROXY_STREAM_PREFIX.to_vec();
-<a href=#388 id=388 data-nosnippet>388</a>        proxy_id.extend_from_slice(id.as_bytes());
-<a href=#389 id=389 data-nosnippet>389</a>
-<a href=#390 id=390 data-nosnippet>390</a>        <span class="kw">let </span>prover_socket = <span class="self">self</span>.mux_handle.new_stream(<span class="kw-2">&amp;</span>proxy_id)<span class="question-mark">?</span>;
-<a href=#391 id=391 data-nosnippet>391</a>
-<a href=#392 id=392 data-nosnippet>392</a>        <span class="kw">let </span>(prover_read, prover_write) = prover_socket.split();
-<a href=#393 id=393 data-nosnippet>393</a>        <span class="kw">let </span>(server_read, server_write) = server_socket.split();
-<a href=#394 id=394 data-nosnippet>394</a>
-<a href=#395 id=395 data-nosnippet>395</a>        <span class="kw">let </span>finished_msg;
-<a href=#396 id=396 data-nosnippet>396</a>        <span class="kw">let </span>conn_time = {
-<a href=#397 id=397 data-nosnippet>397</a>            <span class="kw">let </span><span class="kw-2">mut </span>prover_write = prover_write;
-<a href=#398 id=398 data-nosnippet>398</a>            <span class="kw">let </span><span class="kw-2">mut </span>server_write = server_write;
-<a href=#399 id=399 data-nosnippet>399</a>            <span class="kw">let </span><span class="kw-2">mut </span>prover_reader = InspectReader::new(prover_read, <span class="kw-2">&amp;mut </span>sent_buf);
-<a href=#400 id=400 data-nosnippet>400</a>            <span class="kw">let </span><span class="kw-2">mut </span>server_reader = InspectReader::new(server_read, <span class="kw-2">&amp;mut </span>recv_buf);
-<a href=#401 id=401 data-nosnippet>401</a>
-<a href=#402 id=402 data-nosnippet>402</a>            <span class="kw">let </span>p2s: ProxyForwardFuture&lt;<span class="lifetime">'_</span>&gt; = Box::pin(<span class="kw">async </span>{
-<a href=#403 id=403 data-nosnippet>403</a>                <span class="comment">// The server can close its read side while the prover is still
-<a href=#404 id=404 data-nosnippet>404</a>                // finishing its half-close. Keep reading and recording the
-<a href=#405 id=405 data-nosnippet>405</a>                // prover's bytes so both sides build the same sent transcript.
-<a href=#406 id=406 data-nosnippet>406</a>                </span><span class="kw">match </span>futures::io::copy(<span class="kw-2">&amp;mut </span>prover_reader, <span class="kw-2">&amp;mut </span>server_write).<span class="kw">await </span>{
-<a href=#407 id=407 data-nosnippet>407</a>                    <span class="prelude-val">Ok</span>(<span class="kw">_</span>) =&gt; {
-<a href=#408 id=408 data-nosnippet>408</a>                        <span class="kw">if let </span><span class="prelude-val">Err</span>(err) = server_write.close().<span class="kw">await </span>{
-<a href=#409 id=409 data-nosnippet>409</a>                            log_proxy_close_error(<span class="string">"server"</span>, <span class="kw-2">&amp;</span>err);
-<a href=#410 id=410 data-nosnippet>410</a>                        }
-<a href=#411 id=411 data-nosnippet>411</a>                    }
-<a href=#412 id=412 data-nosnippet>412</a>                    <span class="prelude-val">Err</span>(err) <span class="kw">if </span>is_transport_gone(<span class="kw-2">&amp;</span>err) =&gt; {
-<a href=#413 id=413 data-nosnippet>413</a>                        <span class="macro">debug!</span>(
-<a href=#414 id=414 data-nosnippet>414</a>                            <span class="string">"server write side is gone; recording remaining prover bytes: {err}"
-<a href=#415 id=415 data-nosnippet>415</a>                        </span>);
-<a href=#416 id=416 data-nosnippet>416</a>                        <span class="comment">// The destination is gone, but the remaining prover
-<a href=#417 id=417 data-nosnippet>417</a>                        // bytes must still be read and recorded, and the prover
-<a href=#418 id=418 data-nosnippet>418</a>                        // must be able to reach EOF.
-<a href=#419 id=419 data-nosnippet>419</a>                        </span>futures::io::copy(<span class="kw-2">&amp;mut </span>prover_reader, <span class="kw-2">&amp;mut </span>futures::io::sink()).<span class="kw">await</span><span class="question-mark">?</span>;
-<a href=#420 id=420 data-nosnippet>420</a>                        <span class="kw">let _ </span>= server_write.close().<span class="kw">await</span>;
-<a href=#421 id=421 data-nosnippet>421</a>                    }
-<a href=#422 id=422 data-nosnippet>422</a>                    <span class="prelude-val">Err</span>(err) =&gt; <span class="kw">return </span><span class="prelude-val">Err</span>(err),
-<a href=#423 id=423 data-nosnippet>423</a>                }
-<a href=#424 id=424 data-nosnippet>424</a>                <span class="prelude-val">Ok</span>::&lt;(), std::io::Error&gt;(())
-<a href=#425 id=425 data-nosnippet>425</a>            });
-<a href=#426 id=426 data-nosnippet>426</a>            <span class="kw">let </span>s2p: ProxyForwardFuture&lt;<span class="lifetime">'_</span>&gt; = Box::pin(<span class="kw">async </span>{
-<a href=#427 id=427 data-nosnippet>427</a>                <span class="kw">let </span>result = futures::io::copy(<span class="kw-2">&amp;mut </span>server_reader, <span class="kw-2">&amp;mut </span>prover_write).<span class="kw">await</span>;
-<a href=#428 id=428 data-nosnippet>428</a>                <span class="kw">if let </span><span class="prelude-val">Err</span>(err) = prover_write.close().<span class="kw">await </span>{
-<a href=#429 id=429 data-nosnippet>429</a>                    log_proxy_close_error(<span class="string">"prover"</span>, <span class="kw-2">&amp;</span>err);
-<a href=#430 id=430 data-nosnippet>430</a>                }
-<a href=#431 id=431 data-nosnippet>431</a>                result.map(|<span class="kw">_</span>| ())
-<a href=#432 id=432 data-nosnippet>432</a>            });
-<a href=#433 id=433 data-nosnippet>433</a>
-<a href=#434 id=434 data-nosnippet>434</a>            {
-<a href=#435 id=435 data-nosnippet>435</a>                <span class="kw">let </span>first = {
-<a href=#436 id=436 data-nosnippet>436</a>                    <span class="kw">let </span><span class="kw-2">mut </span>p2s = p2s.fuse();
-<a href=#437 id=437 data-nosnippet>437</a>                    <span class="kw">let </span><span class="kw-2">mut </span>s2p = s2p.fuse();
-<a href=#438 id=438 data-nosnippet>438</a>                    <span class="kw">let </span><span class="kw-2">mut </span>finished = Box::pin(verifier.wait_finished()).fuse();
-<a href=#439 id=439 data-nosnippet>439</a>
-<a href=#440 id=440 data-nosnippet>440</a>                    <span class="macro">futures::select_biased!</span> {
-<a href=#441 id=441 data-nosnippet>441</a>                        res = <span class="kw-2">&amp;mut </span>finished =&gt; FirstProxyEvent::Finished(res, p2s, s2p),
-<a href=#442 id=442 data-nosnippet>442</a>                        res = <span class="kw-2">&amp;mut </span>p2s =&gt; FirstProxyEvent::ProverToServer(res, s2p),
-<a href=#443 id=443 data-nosnippet>443</a>                        res = <span class="kw-2">&amp;mut </span>s2p =&gt; FirstProxyEvent::ServerToProver(res, p2s),
-<a href=#444 id=444 data-nosnippet>444</a>                    }
-<a href=#445 id=445 data-nosnippet>445</a>                };
-<a href=#446 id=446 data-nosnippet>446</a>
-<a href=#447 id=447 data-nosnippet>447</a>                <span class="kw">match </span>first {
-<a href=#448 id=448 data-nosnippet>448</a>                    FirstProxyEvent::Finished(finished_result, p2s, _s2p) =&gt; {
-<a href=#449 id=449 data-nosnippet>449</a>                        finished_msg = finished_result<span class="question-mark">?</span>;
-<a href=#450 id=450 data-nosnippet>450</a>
-<a href=#451 id=451 data-nosnippet>451</a>                        <span class="comment">// The prover signalled that the server read side is
-<a href=#452 id=452 data-nosnippet>452</a>                        // finished. s2p is no longer needed, but p2s may still
-<a href=#453 id=453 data-nosnippet>453</a>                        // contain queued prover data that must be drained.
-<a href=#454 id=454 data-nosnippet>454</a>                        </span><span class="kw">let </span>p2s = <span class="kw">async </span>{
-<a href=#455 id=455 data-nosnippet>455</a>                            p2s.<span class="kw">await</span>.map_err(|err| {
-<a href=#456 id=456 data-nosnippet>456</a>                                Error::io()
-<a href=#457 id=457 data-nosnippet>457</a>                                    .with_msg(<span class="string">"proxy traffic forwarding failed"</span>)
-<a href=#458 id=458 data-nosnippet>458</a>                                    .with_source(err)
-<a href=#459 id=459 data-nosnippet>459</a>                            })
-<a href=#460 id=460 data-nosnippet>460</a>                        };
-<a href=#461 id=461 data-nosnippet>461</a>                        p2s.<span class="kw">await</span><span class="question-mark">?</span>;
-<a href=#462 id=462 data-nosnippet>462</a>                    }
-<a href=#463 id=463 data-nosnippet>463</a>                    FirstProxyEvent::ProverToServer(result, s2p) =&gt; {
-<a href=#464 id=464 data-nosnippet>464</a>                        <span class="comment">// p2s completed first; a p2s failure is fatal.
-<a href=#465 id=465 data-nosnippet>465</a>                        </span>result.map_err(|err| {
-<a href=#466 id=466 data-nosnippet>466</a>                            Error::io()
-<a href=#467 id=467 data-nosnippet>467</a>                                .with_msg(<span class="string">"proxy traffic forwarding failed"</span>)
-<a href=#468 id=468 data-nosnippet>468</a>                                .with_source(err)
-<a href=#469 id=469 data-nosnippet>469</a>                        })<span class="question-mark">?</span>;
-<a href=#470 id=470 data-nosnippet>470</a>
-<a href=#471 id=471 data-nosnippet>471</a>                        <span class="comment">// Keep forwarding server data until the prover
-<a href=#472 id=472 data-nosnippet>472</a>                        // signals that the server read side is finished.
-<a href=#473 id=473 data-nosnippet>473</a>                        </span><span class="kw">let </span>(finished_result, s2p) = poll_with(verifier.wait_finished(), s2p).<span class="kw">await</span>;
-<a href=#474 id=474 data-nosnippet>474</a>                        finished_msg = finished_result<span class="question-mark">?</span>;
-<a href=#475 id=475 data-nosnippet>475</a>
-<a href=#476 id=476 data-nosnippet>476</a>                        <span class="kw">match </span>s2p {
-<a href=#477 id=477 data-nosnippet>477</a>                            Aux::Pending(future) =&gt; {
-<a href=#478 id=478 data-nosnippet>478</a>                                <span class="macro">debug!</span>(
-<a href=#479 id=479 data-nosnippet>479</a>                                    <span class="string">"server forwarding still in progress after the prover finished"
-<a href=#480 id=480 data-nosnippet>480</a>                                </span>);
-<a href=#481 id=481 data-nosnippet>481</a>                                drop(future);
-<a href=#482 id=482 data-nosnippet>482</a>                            }
-<a href=#483 id=483 data-nosnippet>483</a>                            Aux::Completed(result) =&gt; {
-<a href=#484 id=484 data-nosnippet>484</a>                                <span class="kw">if let </span><span class="prelude-val">Err</span>(err) = result {
-<a href=#485 id=485 data-nosnippet>485</a>                                    <span class="macro">debug!</span>(
-<a href=#486 id=486 data-nosnippet>486</a>                                        <span class="string">"server forwarding ended with an error after the prover finished: {err}"
-<a href=#487 id=487 data-nosnippet>487</a>                                    </span>);
-<a href=#488 id=488 data-nosnippet>488</a>                                }
-<a href=#489 id=489 data-nosnippet>489</a>                            }
-<a href=#490 id=490 data-nosnippet>490</a>                        }
-<a href=#491 id=491 data-nosnippet>491</a>                    }
-<a href=#492 id=492 data-nosnippet>492</a>                    FirstProxyEvent::ServerToProver(result, p2s) =&gt; {
-<a href=#493 id=493 data-nosnippet>493</a>                        <span class="comment">// s2p completed first. Its error does not imply the
-<a href=#494 id=494 data-nosnippet>494</a>                        // server is closed, so leave p2s running.
-<a href=#495 id=495 data-nosnippet>495</a>                        </span><span class="kw">if let </span><span class="prelude-val">Err</span>(err) = result {
-<a href=#496 id=496 data-nosnippet>496</a>                            <span class="macro">debug!</span>(<span class="string">"server forwarding ended early: {err}"</span>);
-<a href=#497 id=497 data-nosnippet>497</a>                        }
-<a href=#498 id=498 data-nosnippet>498</a>
-<a href=#499 id=499 data-nosnippet>499</a>                        <span class="comment">// Both the completion signal and p2s EOF are required.
-<a href=#500 id=500 data-nosnippet>500</a>                        </span><span class="kw">let </span>p2s = <span class="kw">async </span>{
-<a href=#501 id=501 data-nosnippet>501</a>                            p2s.<span class="kw">await</span>.map_err(|err| {
-<a href=#502 id=502 data-nosnippet>502</a>                                Error::io()
-<a href=#503 id=503 data-nosnippet>503</a>                                    .with_msg(<span class="string">"proxy traffic forwarding failed"</span>)
-<a href=#504 id=504 data-nosnippet>504</a>                                    .with_source(err)
-<a href=#505 id=505 data-nosnippet>505</a>                            })
-<a href=#506 id=506 data-nosnippet>506</a>                        };
-<a href=#507 id=507 data-nosnippet>507</a>                        <span class="kw">let </span>(finished_result, ()) =
-<a href=#508 id=508 data-nosnippet>508</a>                            <span class="macro">futures::try_join!</span>(verifier.wait_finished(), p2s)<span class="question-mark">?</span>;
-<a href=#509 id=509 data-nosnippet>509</a>                        finished_msg = finished_result;
-<a href=#510 id=510 data-nosnippet>510</a>                    }
-<a href=#511 id=511 data-nosnippet>511</a>                }
-<a href=#512 id=512 data-nosnippet>512</a>            }
-<a href=#513 id=513 data-nosnippet>513</a>
-<a href=#514 id=514 data-nosnippet>514</a>            prover_reader.first_read()
-<a href=#515 id=515 data-nosnippet>515</a>        };
-<a href=#516 id=516 data-nosnippet>516</a>
-<a href=#517 id=517 data-nosnippet>517</a>        <span class="macro">info!</span>(<span class="string">"proxying TLS traffic finished"</span>);
-<a href=#518 id=518 data-nosnippet>518</a>
-<a href=#519 id=519 data-nosnippet>519</a>        <span class="comment">// If the prover goes away before forwarding a single byte there is no
-<a href=#520 id=520 data-nosnippet>520</a>        // connection time and no transcript to verify. This is a peer failure,
-<a href=#521 id=521 data-nosnippet>521</a>        // not an internal invariant, so surface it as an error.
-<a href=#522 id=522 data-nosnippet>522</a>        </span><span class="kw">let </span>conn_time = conn_time
-<a href=#523 id=523 data-nosnippet>523</a>            .ok_or_else(|| Error::io().with_msg(<span class="string">"prover closed before sending any data"</span>))<span class="question-mark">?</span>;
-<a href=#524 id=524 data-nosnippet>524</a>
-<a href=#525 id=525 data-nosnippet>525</a>        <span class="kw">let </span>(<span class="kw-2">mut </span>ctx, <span class="kw-2">mut </span>vm, output, cf_vd_check, sf_vd_check) = verifier
-<a href=#526 id=526 data-nosnippet>526</a>            .finalize(<span class="kw-2">&amp;</span>sent_buf, <span class="kw-2">&amp;</span>recv_buf, conn_time, <span class="kw-2">&amp;</span>finished_msg)
-<a href=#527 id=527 data-nosnippet>527</a>            .<span class="kw">await</span><span class="question-mark">?</span>;
-<a href=#528 id=528 data-nosnippet>528</a>
-<a href=#529 id=529 data-nosnippet>529</a>        <span class="kw">let </span>keys = output.keys;
-<a href=#530 id=530 data-nosnippet>530</a>        <span class="kw">let </span>tls_transcript = output.tls_transcript;
-<a href=#531 id=531 data-nosnippet>531</a>
-<a href=#532 id=532 data-nosnippet>532</a>        <span class="comment">// Prepare for the prover to prove tag verification of the received
-<a href=#533 id=533 data-nosnippet>533</a>        // records.
-<a href=#534 id=534 data-nosnippet>534</a>        </span><span class="kw">let </span>tag_proof = verify_tags(
-<a href=#535 id=535 data-nosnippet>535</a>            <span class="kw-2">&amp;mut </span>vm,
-<a href=#536 id=536 data-nosnippet>536</a>            (keys.server_write_key, keys.server_write_iv),
-<a href=#537 id=537 data-nosnippet>537</a>            keys.server_write_mac_key,
-<a href=#538 id=538 data-nosnippet>538</a>            tls_transcript.version(),
-<a href=#539 id=539 data-nosnippet>539</a>            tls_transcript.recv().to_vec(),
-<a href=#540 id=540 data-nosnippet>540</a>        )
-<a href=#541 id=541 data-nosnippet>541</a>        .map_err(|e| {
-<a href=#542 id=542 data-nosnippet>542</a>            Error::internal()
-<a href=#543 id=543 data-nosnippet>543</a>                .with_msg(<span class="string">"tag verification setup failed"</span>)
-<a href=#544 id=544 data-nosnippet>544</a>                .with_source(e)
-<a href=#545 id=545 data-nosnippet>545</a>        })<span class="question-mark">?</span>;
-<a href=#546 id=546 data-nosnippet>546</a>
-<a href=#547 id=547 data-nosnippet>547</a>        vm.execute_all(<span class="kw-2">&amp;mut </span>ctx).<span class="kw">await</span>.map_err(|e| {
-<a href=#548 id=548 data-nosnippet>548</a>            Error::internal()
-<a href=#549 id=549 data-nosnippet>549</a>                .with_msg(<span class="string">"tag verification zk execution failed"</span>)
-<a href=#550 id=550 data-nosnippet>550</a>                .with_source(e)
-<a href=#551 id=551 data-nosnippet>551</a>        })<span class="question-mark">?</span>;
-<a href=#552 id=552 data-nosnippet>552</a>
-<a href=#553 id=553 data-nosnippet>553</a>        <span class="comment">// Verify the tags.
-<a href=#554 id=554 data-nosnippet>554</a>        // After the verification, the entire TLS trancript becomes
-<a href=#555 id=555 data-nosnippet>555</a>        // authenticated from the verifier's perspective.
-<a href=#556 id=556 data-nosnippet>556</a>        </span>tag_proof.verify().map_err(|e| {
-<a href=#557 id=557 data-nosnippet>557</a>            Error::internal()
-<a href=#558 id=558 data-nosnippet>558</a>                .with_msg(<span class="string">"tag verification failed"</span>)
-<a href=#559 id=559 data-nosnippet>559</a>                .with_source(e)
-<a href=#560 id=560 data-nosnippet>560</a>        })<span class="question-mark">?</span>;
-<a href=#561 id=561 data-nosnippet>561</a>        <span class="macro">debug!</span>(<span class="string">"verified tags successfully"</span>);
-<a href=#562 id=562 data-nosnippet>562</a>
-<a href=#563 id=563 data-nosnippet>563</a>        <span class="comment">// Verify finished records
-<a href=#564 id=564 data-nosnippet>564</a>        </span>cf_vd_check.check(<span class="kw-2">&amp;mut </span>vm)<span class="question-mark">?</span>;
-<a href=#565 id=565 data-nosnippet>565</a>        sf_vd_check.check(<span class="kw-2">&amp;mut </span>vm)<span class="question-mark">?</span>;
-<a href=#566 id=566 data-nosnippet>566</a>        <span class="macro">debug!</span>(<span class="string">"verified finished records successfully"</span>);
-<a href=#567 id=567 data-nosnippet>567</a>
-<a href=#568 id=568 data-nosnippet>568</a>        <span class="prelude-val">Ok</span>(Verifier {
-<a href=#569 id=569 data-nosnippet>569</a>            config: <span class="self">self</span>.config,
-<a href=#570 id=570 data-nosnippet>570</a>            span: <span class="self">self</span>.span,
-<a href=#571 id=571 data-nosnippet>571</a>            ctx: <span class="prelude-val">Some</span>(ctx),
-<a href=#572 id=572 data-nosnippet>572</a>            mux_handle: <span class="self">self</span>.mux_handle,
-<a href=#573 id=573 data-nosnippet>573</a>            closure: <span class="self">self</span>.closure,
-<a href=#574 id=574 data-nosnippet>574</a>            state: state::Committed {
-<a href=#575 id=575 data-nosnippet>575</a>                vm,
-<a href=#576 id=576 data-nosnippet>576</a>                keys,
-<a href=#577 id=577 data-nosnippet>577</a>                tls_transcript,
-<a href=#578 id=578 data-nosnippet>578</a>            },
-<a href=#579 id=579 data-nosnippet>579</a>        })
-<a href=#580 id=580 data-nosnippet>580</a>    }
-<a href=#581 id=581 data-nosnippet>581</a>}
-<a href=#582 id=582 data-nosnippet>582</a>
-<a href=#583 id=583 data-nosnippet>583</a><span class="kw">impl </span>Verifier&lt;state::Committed&gt; {
-<a href=#584 id=584 data-nosnippet>584</a>    <span class="doccomment">/// Returns the TLS transcript.
-<a href=#585 id=585 data-nosnippet>585</a>    </span><span class="kw">pub fn </span>tls_transcript(<span class="kw-2">&amp;</span><span class="self">self</span>) -&gt; <span class="kw-2">&amp;</span>TlsTranscript {
-<a href=#586 id=586 data-nosnippet>586</a>        <span class="kw-2">&amp;</span><span class="self">self</span>.state.tls_transcript
+<a href=#338 id=338 data-nosnippet>338</a>        FusedProxyForward&lt;<span class="lifetime">'a</span>&gt;,
+<a href=#339 id=339 data-nosnippet>339</a>    ),
+<a href=#340 id=340 data-nosnippet>340</a>    <span class="doccomment">/// p2s completed first; s2p remains.
+<a href=#341 id=341 data-nosnippet>341</a>    </span>ProverToServer(std::io::Result&lt;()&gt;, FusedProxyForward&lt;<span class="lifetime">'a</span>&gt;),
+<a href=#342 id=342 data-nosnippet>342</a>    <span class="doccomment">/// s2p completed first; p2s remains.
+<a href=#343 id=343 data-nosnippet>343</a>    </span>ServerToProver(std::io::Result&lt;()&gt;, FusedProxyForward&lt;<span class="lifetime">'a</span>&gt;),
+<a href=#344 id=344 data-nosnippet>344</a>}
+<a href=#345 id=345 data-nosnippet>345</a>
+<a href=#346 id=346 data-nosnippet>346</a><span class="kw">impl </span>Verifier&lt;state::CommitAccepted&lt;Proxy&gt;&gt; {
+<a href=#347 id=347 data-nosnippet>347</a>    <span class="doccomment">/// Runs the verifier until the TLS connection is closed.
+<a href=#348 id=348 data-nosnippet>348</a>    ///
+<a href=#349 id=349 data-nosnippet>349</a>    /// This method is used for proxy mode only.
+<a href=#350 id=350 data-nosnippet>350</a>    ///
+<a href=#351 id=351 data-nosnippet>351</a>    /// # Arguments
+<a href=#352 id=352 data-nosnippet>352</a>    ///
+<a href=#353 id=353 data-nosnippet>353</a>    /// * `server_socket` - The connection to the server. On TCP transports,
+<a href=#354 id=354 data-nosnippet>354</a>    ///   disable Nagle's algorithm; see [Performance](crate#performance).
+<a href=#355 id=355 data-nosnippet>355</a>    </span><span class="attr">#[instrument(parent = <span class="kw-2">&amp;</span><span class="self">self</span>.span, level = <span class="string">"info"</span>, skip_all, err)]
+<a href=#356 id=356 data-nosnippet>356</a>    </span><span class="kw">pub async fn </span>run&lt;T&gt;(<span class="self">self</span>, server_socket: T) -&gt; <span class="prelude-ty">Result</span>&lt;Verifier&lt;state::Committed&gt;&gt;
+<a href=#357 id=357 data-nosnippet>357</a>    <span class="kw">where
+<a href=#358 id=358 data-nosnippet>358</a>        </span>T: AsyncRead + AsyncWrite + Send + Unpin,
+<a href=#359 id=359 data-nosnippet>359</a>    {
+<a href=#360 id=360 data-nosnippet>360</a>        <span class="kw">let </span>closure = <span class="self">self</span>.closure.clone();
+<a href=#361 id=361 data-nosnippet>361</a>        <span class="kw">match </span>select(
+<a href=#362 id=362 data-nosnippet>362</a>            Box::pin(<span class="self">self</span>.run_inner(server_socket)),
+<a href=#363 id=363 data-nosnippet>363</a>            Box::pin(closure.closed()),
+<a href=#364 id=364 data-nosnippet>364</a>        )
+<a href=#365 id=365 data-nosnippet>365</a>        .<span class="kw">await
+<a href=#366 id=366 data-nosnippet>366</a>        </span>{
+<a href=#367 id=367 data-nosnippet>367</a>            Either::Left((result, <span class="kw">_</span>)) =&gt; result,
+<a href=#368 id=368 data-nosnippet>368</a>            Either::Right(<span class="kw">_</span>) =&gt; {
+<a href=#369 id=369 data-nosnippet>369</a>                <span class="prelude-val">Err</span>(Error::io().with_msg(<span class="string">"session closed while the verifier was running"</span>))
+<a href=#370 id=370 data-nosnippet>370</a>            }
+<a href=#371 id=371 data-nosnippet>371</a>        }
+<a href=#372 id=372 data-nosnippet>372</a>    }
+<a href=#373 id=373 data-nosnippet>373</a>
+<a href=#374 id=374 data-nosnippet>374</a>    <span class="kw">async fn </span>run_inner&lt;T&gt;(<span class="self">self</span>, server_socket: T) -&gt; <span class="prelude-ty">Result</span>&lt;Verifier&lt;state::Committed&gt;&gt;
+<a href=#375 id=375 data-nosnippet>375</a>    <span class="kw">where
+<a href=#376 id=376 data-nosnippet>376</a>        </span>T: AsyncRead + AsyncWrite + Send + Unpin,
+<a href=#377 id=377 data-nosnippet>377</a>    {
+<a href=#378 id=378 data-nosnippet>378</a>        <span class="kw">let </span>VerifierDeps::Proxy(deps) = <span class="self">self</span>.state.deps <span class="kw">else </span>{
+<a href=#379 id=379 data-nosnippet>379</a>            <span class="macro">unreachable!</span>(<span class="string">"proxy-tls received incorrect deps"</span>)
+<a href=#380 id=380 data-nosnippet>380</a>        };
+<a href=#381 id=381 data-nosnippet>381</a>        <span class="kw">let </span>VerifierProxyDeps { <span class="kw-2">mut </span>verifier, id } = deps;
+<a href=#382 id=382 data-nosnippet>382</a>
+<a href=#383 id=383 data-nosnippet>383</a>        <span class="kw">let </span><span class="kw-2">mut </span>sent_buf = Vec::new();
+<a href=#384 id=384 data-nosnippet>384</a>        <span class="kw">let </span><span class="kw-2">mut </span>recv_buf = Vec::new();
+<a href=#385 id=385 data-nosnippet>385</a>
+<a href=#386 id=386 data-nosnippet>386</a>        <span class="macro">info!</span>(<span class="string">"starting Proxy-TLS"</span>);
+<a href=#387 id=387 data-nosnippet>387</a>
+<a href=#388 id=388 data-nosnippet>388</a>        <span class="kw">let </span><span class="kw-2">mut </span>proxy_id = PROXY_STREAM_PREFIX.to_vec();
+<a href=#389 id=389 data-nosnippet>389</a>        proxy_id.extend_from_slice(id.as_bytes());
+<a href=#390 id=390 data-nosnippet>390</a>
+<a href=#391 id=391 data-nosnippet>391</a>        <span class="kw">let </span>prover_socket = <span class="self">self</span>.mux_handle.new_stream(<span class="kw-2">&amp;</span>proxy_id)<span class="question-mark">?</span>;
+<a href=#392 id=392 data-nosnippet>392</a>
+<a href=#393 id=393 data-nosnippet>393</a>        <span class="kw">let </span>(prover_read, prover_write) = prover_socket.split();
+<a href=#394 id=394 data-nosnippet>394</a>        <span class="kw">let </span>(server_read, server_write) = server_socket.split();
+<a href=#395 id=395 data-nosnippet>395</a>
+<a href=#396 id=396 data-nosnippet>396</a>        <span class="kw">let </span>finished_msg;
+<a href=#397 id=397 data-nosnippet>397</a>        <span class="kw">let </span>conn_time = {
+<a href=#398 id=398 data-nosnippet>398</a>            <span class="kw">let </span><span class="kw-2">mut </span>prover_write = prover_write;
+<a href=#399 id=399 data-nosnippet>399</a>            <span class="kw">let </span><span class="kw-2">mut </span>server_write = server_write;
+<a href=#400 id=400 data-nosnippet>400</a>            <span class="kw">let </span><span class="kw-2">mut </span>prover_reader = InspectReader::new(prover_read, <span class="kw-2">&amp;mut </span>sent_buf);
+<a href=#401 id=401 data-nosnippet>401</a>            <span class="kw">let </span><span class="kw-2">mut </span>server_reader = InspectReader::new(server_read, <span class="kw-2">&amp;mut </span>recv_buf);
+<a href=#402 id=402 data-nosnippet>402</a>
+<a href=#403 id=403 data-nosnippet>403</a>            <span class="kw">let </span>p2s: ProxyForwardFuture&lt;<span class="lifetime">'_</span>&gt; = Box::pin(<span class="kw">async </span>{
+<a href=#404 id=404 data-nosnippet>404</a>                <span class="comment">// The server can close its read side while the prover is still
+<a href=#405 id=405 data-nosnippet>405</a>                // finishing its half-close. Keep reading and recording the
+<a href=#406 id=406 data-nosnippet>406</a>                // prover's bytes so both sides build the same sent transcript.
+<a href=#407 id=407 data-nosnippet>407</a>                </span><span class="kw">match </span>futures::io::copy(<span class="kw-2">&amp;mut </span>prover_reader, <span class="kw-2">&amp;mut </span>server_write).<span class="kw">await </span>{
+<a href=#408 id=408 data-nosnippet>408</a>                    <span class="prelude-val">Ok</span>(<span class="kw">_</span>) =&gt; {
+<a href=#409 id=409 data-nosnippet>409</a>                        <span class="kw">if let </span><span class="prelude-val">Err</span>(err) = server_write.close().<span class="kw">await </span>{
+<a href=#410 id=410 data-nosnippet>410</a>                            log_proxy_close_error(<span class="string">"server"</span>, <span class="kw-2">&amp;</span>err);
+<a href=#411 id=411 data-nosnippet>411</a>                        }
+<a href=#412 id=412 data-nosnippet>412</a>                    }
+<a href=#413 id=413 data-nosnippet>413</a>                    <span class="prelude-val">Err</span>(err) <span class="kw">if </span>is_transport_gone(<span class="kw-2">&amp;</span>err) =&gt; {
+<a href=#414 id=414 data-nosnippet>414</a>                        <span class="macro">debug!</span>(
+<a href=#415 id=415 data-nosnippet>415</a>                            <span class="string">"server write side is gone; recording remaining prover bytes: {err}"
+<a href=#416 id=416 data-nosnippet>416</a>                        </span>);
+<a href=#417 id=417 data-nosnippet>417</a>                        <span class="comment">// The destination is gone, but the remaining prover
+<a href=#418 id=418 data-nosnippet>418</a>                        // bytes must still be read and recorded, and the prover
+<a href=#419 id=419 data-nosnippet>419</a>                        // must be able to reach EOF.
+<a href=#420 id=420 data-nosnippet>420</a>                        </span>futures::io::copy(<span class="kw-2">&amp;mut </span>prover_reader, <span class="kw-2">&amp;mut </span>futures::io::sink()).<span class="kw">await</span><span class="question-mark">?</span>;
+<a href=#421 id=421 data-nosnippet>421</a>                        <span class="kw">let _ </span>= server_write.close().<span class="kw">await</span>;
+<a href=#422 id=422 data-nosnippet>422</a>                    }
+<a href=#423 id=423 data-nosnippet>423</a>                    <span class="prelude-val">Err</span>(err) =&gt; <span class="kw">return </span><span class="prelude-val">Err</span>(err),
+<a href=#424 id=424 data-nosnippet>424</a>                }
+<a href=#425 id=425 data-nosnippet>425</a>                <span class="prelude-val">Ok</span>::&lt;(), std::io::Error&gt;(())
+<a href=#426 id=426 data-nosnippet>426</a>            });
+<a href=#427 id=427 data-nosnippet>427</a>            <span class="kw">let </span>s2p: ProxyForwardFuture&lt;<span class="lifetime">'_</span>&gt; = Box::pin(<span class="kw">async </span>{
+<a href=#428 id=428 data-nosnippet>428</a>                <span class="kw">let </span>result = futures::io::copy(<span class="kw-2">&amp;mut </span>server_reader, <span class="kw-2">&amp;mut </span>prover_write).<span class="kw">await</span>;
+<a href=#429 id=429 data-nosnippet>429</a>                <span class="kw">if let </span><span class="prelude-val">Err</span>(err) = prover_write.close().<span class="kw">await </span>{
+<a href=#430 id=430 data-nosnippet>430</a>                    log_proxy_close_error(<span class="string">"prover"</span>, <span class="kw-2">&amp;</span>err);
+<a href=#431 id=431 data-nosnippet>431</a>                }
+<a href=#432 id=432 data-nosnippet>432</a>                result.map(|<span class="kw">_</span>| ())
+<a href=#433 id=433 data-nosnippet>433</a>            });
+<a href=#434 id=434 data-nosnippet>434</a>
+<a href=#435 id=435 data-nosnippet>435</a>            {
+<a href=#436 id=436 data-nosnippet>436</a>                <span class="kw">let </span>first = {
+<a href=#437 id=437 data-nosnippet>437</a>                    <span class="kw">let </span><span class="kw-2">mut </span>p2s = p2s.fuse();
+<a href=#438 id=438 data-nosnippet>438</a>                    <span class="kw">let </span><span class="kw-2">mut </span>s2p = s2p.fuse();
+<a href=#439 id=439 data-nosnippet>439</a>                    <span class="kw">let </span><span class="kw-2">mut </span>finished = Box::pin(verifier.wait_finished()).fuse();
+<a href=#440 id=440 data-nosnippet>440</a>
+<a href=#441 id=441 data-nosnippet>441</a>                    <span class="macro">futures::select_biased!</span> {
+<a href=#442 id=442 data-nosnippet>442</a>                        res = <span class="kw-2">&amp;mut </span>finished =&gt; FirstProxyEvent::Finished(res, p2s, s2p),
+<a href=#443 id=443 data-nosnippet>443</a>                        res = <span class="kw-2">&amp;mut </span>p2s =&gt; FirstProxyEvent::ProverToServer(res, s2p),
+<a href=#444 id=444 data-nosnippet>444</a>                        res = <span class="kw-2">&amp;mut </span>s2p =&gt; FirstProxyEvent::ServerToProver(res, p2s),
+<a href=#445 id=445 data-nosnippet>445</a>                    }
+<a href=#446 id=446 data-nosnippet>446</a>                };
+<a href=#447 id=447 data-nosnippet>447</a>
+<a href=#448 id=448 data-nosnippet>448</a>                <span class="kw">match </span>first {
+<a href=#449 id=449 data-nosnippet>449</a>                    FirstProxyEvent::Finished(finished_result, p2s, _s2p) =&gt; {
+<a href=#450 id=450 data-nosnippet>450</a>                        finished_msg = finished_result<span class="question-mark">?</span>;
+<a href=#451 id=451 data-nosnippet>451</a>
+<a href=#452 id=452 data-nosnippet>452</a>                        <span class="comment">// The prover signalled that the server read side is
+<a href=#453 id=453 data-nosnippet>453</a>                        // finished. s2p is no longer needed, but p2s may still
+<a href=#454 id=454 data-nosnippet>454</a>                        // contain queued prover data that must be drained.
+<a href=#455 id=455 data-nosnippet>455</a>                        </span><span class="kw">let </span>p2s = <span class="kw">async </span>{
+<a href=#456 id=456 data-nosnippet>456</a>                            p2s.<span class="kw">await</span>.map_err(|err| {
+<a href=#457 id=457 data-nosnippet>457</a>                                Error::io()
+<a href=#458 id=458 data-nosnippet>458</a>                                    .with_msg(<span class="string">"proxy traffic forwarding failed"</span>)
+<a href=#459 id=459 data-nosnippet>459</a>                                    .with_source(err)
+<a href=#460 id=460 data-nosnippet>460</a>                            })
+<a href=#461 id=461 data-nosnippet>461</a>                        };
+<a href=#462 id=462 data-nosnippet>462</a>                        p2s.<span class="kw">await</span><span class="question-mark">?</span>;
+<a href=#463 id=463 data-nosnippet>463</a>                    }
+<a href=#464 id=464 data-nosnippet>464</a>                    FirstProxyEvent::ProverToServer(result, s2p) =&gt; {
+<a href=#465 id=465 data-nosnippet>465</a>                        <span class="comment">// p2s completed first; a p2s failure is fatal.
+<a href=#466 id=466 data-nosnippet>466</a>                        </span>result.map_err(|err| {
+<a href=#467 id=467 data-nosnippet>467</a>                            Error::io()
+<a href=#468 id=468 data-nosnippet>468</a>                                .with_msg(<span class="string">"proxy traffic forwarding failed"</span>)
+<a href=#469 id=469 data-nosnippet>469</a>                                .with_source(err)
+<a href=#470 id=470 data-nosnippet>470</a>                        })<span class="question-mark">?</span>;
+<a href=#471 id=471 data-nosnippet>471</a>
+<a href=#472 id=472 data-nosnippet>472</a>                        <span class="comment">// Keep forwarding server data until the prover
+<a href=#473 id=473 data-nosnippet>473</a>                        // signals that the server read side is finished.
+<a href=#474 id=474 data-nosnippet>474</a>                        </span><span class="kw">let </span>(finished_result, s2p) = poll_with(verifier.wait_finished(), s2p).<span class="kw">await</span>;
+<a href=#475 id=475 data-nosnippet>475</a>                        finished_msg = finished_result<span class="question-mark">?</span>;
+<a href=#476 id=476 data-nosnippet>476</a>
+<a href=#477 id=477 data-nosnippet>477</a>                        <span class="kw">match </span>s2p {
+<a href=#478 id=478 data-nosnippet>478</a>                            Aux::Pending(future) =&gt; {
+<a href=#479 id=479 data-nosnippet>479</a>                                <span class="macro">debug!</span>(
+<a href=#480 id=480 data-nosnippet>480</a>                                    <span class="string">"server forwarding still in progress after the prover finished"
+<a href=#481 id=481 data-nosnippet>481</a>                                </span>);
+<a href=#482 id=482 data-nosnippet>482</a>                                drop(future);
+<a href=#483 id=483 data-nosnippet>483</a>                            }
+<a href=#484 id=484 data-nosnippet>484</a>                            Aux::Completed(result) =&gt; {
+<a href=#485 id=485 data-nosnippet>485</a>                                <span class="kw">if let </span><span class="prelude-val">Err</span>(err) = result {
+<a href=#486 id=486 data-nosnippet>486</a>                                    <span class="macro">debug!</span>(
+<a href=#487 id=487 data-nosnippet>487</a>                                        <span class="string">"server forwarding ended with an error after the prover finished: {err}"
+<a href=#488 id=488 data-nosnippet>488</a>                                    </span>);
+<a href=#489 id=489 data-nosnippet>489</a>                                }
+<a href=#490 id=490 data-nosnippet>490</a>                            }
+<a href=#491 id=491 data-nosnippet>491</a>                        }
+<a href=#492 id=492 data-nosnippet>492</a>                    }
+<a href=#493 id=493 data-nosnippet>493</a>                    FirstProxyEvent::ServerToProver(result, p2s) =&gt; {
+<a href=#494 id=494 data-nosnippet>494</a>                        <span class="comment">// s2p completed first. Its error does not imply the
+<a href=#495 id=495 data-nosnippet>495</a>                        // server is closed, so leave p2s running.
+<a href=#496 id=496 data-nosnippet>496</a>                        </span><span class="kw">if let </span><span class="prelude-val">Err</span>(err) = result {
+<a href=#497 id=497 data-nosnippet>497</a>                            <span class="macro">debug!</span>(<span class="string">"server forwarding ended early: {err}"</span>);
+<a href=#498 id=498 data-nosnippet>498</a>                        }
+<a href=#499 id=499 data-nosnippet>499</a>
+<a href=#500 id=500 data-nosnippet>500</a>                        <span class="comment">// Both the completion signal and p2s EOF are required.
+<a href=#501 id=501 data-nosnippet>501</a>                        </span><span class="kw">let </span>p2s = <span class="kw">async </span>{
+<a href=#502 id=502 data-nosnippet>502</a>                            p2s.<span class="kw">await</span>.map_err(|err| {
+<a href=#503 id=503 data-nosnippet>503</a>                                Error::io()
+<a href=#504 id=504 data-nosnippet>504</a>                                    .with_msg(<span class="string">"proxy traffic forwarding failed"</span>)
+<a href=#505 id=505 data-nosnippet>505</a>                                    .with_source(err)
+<a href=#506 id=506 data-nosnippet>506</a>                            })
+<a href=#507 id=507 data-nosnippet>507</a>                        };
+<a href=#508 id=508 data-nosnippet>508</a>                        <span class="kw">let </span>(finished_result, ()) =
+<a href=#509 id=509 data-nosnippet>509</a>                            <span class="macro">futures::try_join!</span>(verifier.wait_finished(), p2s)<span class="question-mark">?</span>;
+<a href=#510 id=510 data-nosnippet>510</a>                        finished_msg = finished_result;
+<a href=#511 id=511 data-nosnippet>511</a>                    }
+<a href=#512 id=512 data-nosnippet>512</a>                }
+<a href=#513 id=513 data-nosnippet>513</a>            }
+<a href=#514 id=514 data-nosnippet>514</a>
+<a href=#515 id=515 data-nosnippet>515</a>            prover_reader.first_read()
+<a href=#516 id=516 data-nosnippet>516</a>        };
+<a href=#517 id=517 data-nosnippet>517</a>
+<a href=#518 id=518 data-nosnippet>518</a>        <span class="macro">info!</span>(<span class="string">"proxying TLS traffic finished"</span>);
+<a href=#519 id=519 data-nosnippet>519</a>
+<a href=#520 id=520 data-nosnippet>520</a>        <span class="comment">// If the prover goes away before forwarding a single byte there is no
+<a href=#521 id=521 data-nosnippet>521</a>        // connection time and no transcript to verify. This is a peer failure,
+<a href=#522 id=522 data-nosnippet>522</a>        // not an internal invariant, so surface it as an error.
+<a href=#523 id=523 data-nosnippet>523</a>        </span><span class="kw">let </span>conn_time = conn_time
+<a href=#524 id=524 data-nosnippet>524</a>            .ok_or_else(|| Error::io().with_msg(<span class="string">"prover closed before sending any data"</span>))<span class="question-mark">?</span>;
+<a href=#525 id=525 data-nosnippet>525</a>
+<a href=#526 id=526 data-nosnippet>526</a>        <span class="kw">let </span>(<span class="kw-2">mut </span>ctx, <span class="kw-2">mut </span>vm, output, cf_vd_check, sf_vd_check) = verifier
+<a href=#527 id=527 data-nosnippet>527</a>            .finalize(<span class="kw-2">&amp;</span>sent_buf, <span class="kw-2">&amp;</span>recv_buf, conn_time, <span class="kw-2">&amp;</span>finished_msg)
+<a href=#528 id=528 data-nosnippet>528</a>            .<span class="kw">await</span><span class="question-mark">?</span>;
+<a href=#529 id=529 data-nosnippet>529</a>
+<a href=#530 id=530 data-nosnippet>530</a>        <span class="kw">let </span>keys = output.keys;
+<a href=#531 id=531 data-nosnippet>531</a>        <span class="kw">let </span>tls_transcript = output.tls_transcript;
+<a href=#532 id=532 data-nosnippet>532</a>
+<a href=#533 id=533 data-nosnippet>533</a>        <span class="comment">// Prepare for the prover to prove tag verification of the received
+<a href=#534 id=534 data-nosnippet>534</a>        // records. The key/IV widths and j0/AAD construction are
+<a href=#535 id=535 data-nosnippet>535</a>        // version-dispatched by `TlsKeys`.
+<a href=#536 id=536 data-nosnippet>536</a>        </span><span class="kw">let </span>tag_proof = verify_tags(
+<a href=#537 id=537 data-nosnippet>537</a>            <span class="kw-2">&amp;mut </span>vm,
+<a href=#538 id=538 data-nosnippet>538</a>            keys.recv_tag_key_iv(),
+<a href=#539 id=539 data-nosnippet>539</a>            keys.server_write_mac_key(),
+<a href=#540 id=540 data-nosnippet>540</a>            tls_transcript.recv().to_vec(),
+<a href=#541 id=541 data-nosnippet>541</a>        )
+<a href=#542 id=542 data-nosnippet>542</a>        .map_err(|e| {
+<a href=#543 id=543 data-nosnippet>543</a>            Error::internal()
+<a href=#544 id=544 data-nosnippet>544</a>                .with_msg(<span class="string">"tag verification setup failed"</span>)
+<a href=#545 id=545 data-nosnippet>545</a>                .with_source(e)
+<a href=#546 id=546 data-nosnippet>546</a>        })<span class="question-mark">?</span>;
+<a href=#547 id=547 data-nosnippet>547</a>
+<a href=#548 id=548 data-nosnippet>548</a>        vm.execute_all(<span class="kw-2">&amp;mut </span>ctx).<span class="kw">await</span>.map_err(|e| {
+<a href=#549 id=549 data-nosnippet>549</a>            Error::internal()
+<a href=#550 id=550 data-nosnippet>550</a>                .with_msg(<span class="string">"tag verification zk execution failed"</span>)
+<a href=#551 id=551 data-nosnippet>551</a>                .with_source(e)
+<a href=#552 id=552 data-nosnippet>552</a>        })<span class="question-mark">?</span>;
+<a href=#553 id=553 data-nosnippet>553</a>
+<a href=#554 id=554 data-nosnippet>554</a>        <span class="comment">// Verify the tags.
+<a href=#555 id=555 data-nosnippet>555</a>        // After the verification, the entire TLS trancript becomes
+<a href=#556 id=556 data-nosnippet>556</a>        // authenticated from the verifier's perspective.
+<a href=#557 id=557 data-nosnippet>557</a>        </span>tag_proof.verify().map_err(|e| {
+<a href=#558 id=558 data-nosnippet>558</a>            Error::internal()
+<a href=#559 id=559 data-nosnippet>559</a>                .with_msg(<span class="string">"tag verification failed"</span>)
+<a href=#560 id=560 data-nosnippet>560</a>                .with_source(e)
+<a href=#561 id=561 data-nosnippet>561</a>        })<span class="question-mark">?</span>;
+<a href=#562 id=562 data-nosnippet>562</a>        <span class="macro">debug!</span>(<span class="string">"verified tags successfully"</span>);
+<a href=#563 id=563 data-nosnippet>563</a>
+<a href=#564 id=564 data-nosnippet>564</a>        <span class="comment">// Verify finished records. TLS 1.3 has no cf/sf Finished records (the
+<a href=#565 id=565 data-nosnippet>565</a>        // server Finished is bound via the key schedule instead), so the checks
+<a href=#566 id=566 data-nosnippet>566</a>        // are `None` and skipped.
+<a href=#567 id=567 data-nosnippet>567</a>        </span><span class="kw">if let </span><span class="prelude-val">Some</span>(cf_vd_check) = cf_vd_check {
+<a href=#568 id=568 data-nosnippet>568</a>            cf_vd_check.check(<span class="kw-2">&amp;mut </span>vm)<span class="question-mark">?</span>;
+<a href=#569 id=569 data-nosnippet>569</a>        }
+<a href=#570 id=570 data-nosnippet>570</a>        <span class="kw">if let </span><span class="prelude-val">Some</span>(sf_vd_check) = sf_vd_check {
+<a href=#571 id=571 data-nosnippet>571</a>            sf_vd_check.check(<span class="kw-2">&amp;mut </span>vm)<span class="question-mark">?</span>;
+<a href=#572 id=572 data-nosnippet>572</a>        }
+<a href=#573 id=573 data-nosnippet>573</a>        <span class="macro">debug!</span>(<span class="string">"verified finished records successfully"</span>);
+<a href=#574 id=574 data-nosnippet>574</a>
+<a href=#575 id=575 data-nosnippet>575</a>        <span class="prelude-val">Ok</span>(Verifier {
+<a href=#576 id=576 data-nosnippet>576</a>            config: <span class="self">self</span>.config,
+<a href=#577 id=577 data-nosnippet>577</a>            span: <span class="self">self</span>.span,
+<a href=#578 id=578 data-nosnippet>578</a>            ctx: <span class="prelude-val">Some</span>(ctx),
+<a href=#579 id=579 data-nosnippet>579</a>            mux_handle: <span class="self">self</span>.mux_handle,
+<a href=#580 id=580 data-nosnippet>580</a>            closure: <span class="self">self</span>.closure,
+<a href=#581 id=581 data-nosnippet>581</a>            state: state::Committed {
+<a href=#582 id=582 data-nosnippet>582</a>                vm,
+<a href=#583 id=583 data-nosnippet>583</a>                keys,
+<a href=#584 id=584 data-nosnippet>584</a>                tls_transcript,
+<a href=#585 id=585 data-nosnippet>585</a>            },
+<a href=#586 id=586 data-nosnippet>586</a>        })
 <a href=#587 id=587 data-nosnippet>587</a>    }
-<a href=#588 id=588 data-nosnippet>588</a>
-<a href=#589 id=589 data-nosnippet>589</a>    <span class="doccomment">/// Begins verification of statements from the prover.
-<a href=#590 id=590 data-nosnippet>590</a>    </span><span class="attr">#[instrument(parent = <span class="kw-2">&amp;</span><span class="self">self</span>.span, level = <span class="string">"info"</span>, skip_all, err)]
-<a href=#591 id=591 data-nosnippet>591</a>    </span><span class="kw">pub async fn </span>verify(<span class="kw-2">mut </span><span class="self">self</span>) -&gt; <span class="prelude-ty">Result</span>&lt;Verifier&lt;state::Verify&gt;&gt; {
-<a href=#592 id=592 data-nosnippet>592</a>        <span class="kw">let </span><span class="kw-2">mut </span>ctx = <span class="self">self
-<a href=#593 id=593 data-nosnippet>593</a>            </span>.ctx
-<a href=#594 id=594 data-nosnippet>594</a>            .take()
-<a href=#595 id=595 data-nosnippet>595</a>            .ok_or_else(|| Error::internal().with_msg(<span class="string">"verification context was dropped"</span>))<span class="question-mark">?</span>;
-<a href=#596 id=596 data-nosnippet>596</a>        <span class="kw">let </span>state::Committed {
-<a href=#597 id=597 data-nosnippet>597</a>            vm,
-<a href=#598 id=598 data-nosnippet>598</a>            keys,
-<a href=#599 id=599 data-nosnippet>599</a>            tls_transcript,
-<a href=#600 id=600 data-nosnippet>600</a>        } = <span class="self">self</span>.state;
-<a href=#601 id=601 data-nosnippet>601</a>
-<a href=#602 id=602 data-nosnippet>602</a>        <span class="kw">let </span>ProveRequestMsg {
-<a href=#603 id=603 data-nosnippet>603</a>            request,
-<a href=#604 id=604 data-nosnippet>604</a>            handshake,
-<a href=#605 id=605 data-nosnippet>605</a>            transcript,
-<a href=#606 id=606 data-nosnippet>606</a>        } = ctx.io_mut().expect_next().<span class="kw">await</span>.map_err(|e| {
-<a href=#607 id=607 data-nosnippet>607</a>            Error::io()
-<a href=#608 id=608 data-nosnippet>608</a>                .with_msg(<span class="string">"verification failed to receive prove request"</span>)
-<a href=#609 id=609 data-nosnippet>609</a>                .with_source(e)
-<a href=#610 id=610 data-nosnippet>610</a>        })<span class="question-mark">?</span>;
-<a href=#611 id=611 data-nosnippet>611</a>
-<a href=#612 id=612 data-nosnippet>612</a>        <span class="prelude-val">Ok</span>(Verifier {
-<a href=#613 id=613 data-nosnippet>613</a>            config: <span class="self">self</span>.config,
-<a href=#614 id=614 data-nosnippet>614</a>            span: <span class="self">self</span>.span,
-<a href=#615 id=615 data-nosnippet>615</a>            ctx: <span class="prelude-val">Some</span>(ctx),
-<a href=#616 id=616 data-nosnippet>616</a>            mux_handle: <span class="self">self</span>.mux_handle,
-<a href=#617 id=617 data-nosnippet>617</a>            closure: <span class="self">self</span>.closure,
-<a href=#618 id=618 data-nosnippet>618</a>            state: state::Verify {
-<a href=#619 id=619 data-nosnippet>619</a>                vm,
-<a href=#620 id=620 data-nosnippet>620</a>                keys,
-<a href=#621 id=621 data-nosnippet>621</a>                tls_transcript,
-<a href=#622 id=622 data-nosnippet>622</a>                request,
-<a href=#623 id=623 data-nosnippet>623</a>                handshake,
-<a href=#624 id=624 data-nosnippet>624</a>                transcript,
-<a href=#625 id=625 data-nosnippet>625</a>            },
-<a href=#626 id=626 data-nosnippet>626</a>        })
-<a href=#627 id=627 data-nosnippet>627</a>    }
-<a href=#628 id=628 data-nosnippet>628</a>
-<a href=#629 id=629 data-nosnippet>629</a>    <span class="doccomment">/// Closes the connection with the prover.
-<a href=#630 id=630 data-nosnippet>630</a>    </span><span class="attr">#[instrument(parent = <span class="kw-2">&amp;</span><span class="self">self</span>.span, level = <span class="string">"info"</span>, skip_all, err)]
-<a href=#631 id=631 data-nosnippet>631</a>    </span><span class="kw">pub async fn </span>close(<span class="self">self</span>) -&gt; <span class="prelude-ty">Result</span>&lt;()&gt; {
-<a href=#632 id=632 data-nosnippet>632</a>        <span class="prelude-val">Ok</span>(())
-<a href=#633 id=633 data-nosnippet>633</a>    }
-<a href=#634 id=634 data-nosnippet>634</a>}
+<a href=#588 id=588 data-nosnippet>588</a>}
+<a href=#589 id=589 data-nosnippet>589</a>
+<a href=#590 id=590 data-nosnippet>590</a><span class="kw">impl </span>Verifier&lt;state::Committed&gt; {
+<a href=#591 id=591 data-nosnippet>591</a>    <span class="doccomment">/// Returns the TLS transcript.
+<a href=#592 id=592 data-nosnippet>592</a>    </span><span class="kw">pub fn </span>tls_transcript(<span class="kw-2">&amp;</span><span class="self">self</span>) -&gt; <span class="kw-2">&amp;</span>TlsTranscript {
+<a href=#593 id=593 data-nosnippet>593</a>        <span class="kw-2">&amp;</span><span class="self">self</span>.state.tls_transcript
+<a href=#594 id=594 data-nosnippet>594</a>    }
+<a href=#595 id=595 data-nosnippet>595</a>
+<a href=#596 id=596 data-nosnippet>596</a>    <span class="doccomment">/// Begins verification of statements from the prover.
+<a href=#597 id=597 data-nosnippet>597</a>    </span><span class="attr">#[instrument(parent = <span class="kw-2">&amp;</span><span class="self">self</span>.span, level = <span class="string">"info"</span>, skip_all, err)]
+<a href=#598 id=598 data-nosnippet>598</a>    </span><span class="kw">pub async fn </span>verify(<span class="kw-2">mut </span><span class="self">self</span>) -&gt; <span class="prelude-ty">Result</span>&lt;Verifier&lt;state::Verify&gt;&gt; {
+<a href=#599 id=599 data-nosnippet>599</a>        <span class="kw">let </span><span class="kw-2">mut </span>ctx = <span class="self">self
+<a href=#600 id=600 data-nosnippet>600</a>            </span>.ctx
+<a href=#601 id=601 data-nosnippet>601</a>            .take()
+<a href=#602 id=602 data-nosnippet>602</a>            .ok_or_else(|| Error::internal().with_msg(<span class="string">"verification context was dropped"</span>))<span class="question-mark">?</span>;
+<a href=#603 id=603 data-nosnippet>603</a>        <span class="kw">let </span>state::Committed {
+<a href=#604 id=604 data-nosnippet>604</a>            vm,
+<a href=#605 id=605 data-nosnippet>605</a>            keys,
+<a href=#606 id=606 data-nosnippet>606</a>            tls_transcript,
+<a href=#607 id=607 data-nosnippet>607</a>        } = <span class="self">self</span>.state;
+<a href=#608 id=608 data-nosnippet>608</a>
+<a href=#609 id=609 data-nosnippet>609</a>        <span class="kw">let </span>ProveRequestMsg {
+<a href=#610 id=610 data-nosnippet>610</a>            request,
+<a href=#611 id=611 data-nosnippet>611</a>            handshake,
+<a href=#612 id=612 data-nosnippet>612</a>            transcript,
+<a href=#613 id=613 data-nosnippet>613</a>        } = ctx.io_mut().expect_next().<span class="kw">await</span>.map_err(|e| {
+<a href=#614 id=614 data-nosnippet>614</a>            Error::io()
+<a href=#615 id=615 data-nosnippet>615</a>                .with_msg(<span class="string">"verification failed to receive prove request"</span>)
+<a href=#616 id=616 data-nosnippet>616</a>                .with_source(e)
+<a href=#617 id=617 data-nosnippet>617</a>        })<span class="question-mark">?</span>;
+<a href=#618 id=618 data-nosnippet>618</a>
+<a href=#619 id=619 data-nosnippet>619</a>        <span class="prelude-val">Ok</span>(Verifier {
+<a href=#620 id=620 data-nosnippet>620</a>            config: <span class="self">self</span>.config,
+<a href=#621 id=621 data-nosnippet>621</a>            span: <span class="self">self</span>.span,
+<a href=#622 id=622 data-nosnippet>622</a>            ctx: <span class="prelude-val">Some</span>(ctx),
+<a href=#623 id=623 data-nosnippet>623</a>            mux_handle: <span class="self">self</span>.mux_handle,
+<a href=#624 id=624 data-nosnippet>624</a>            closure: <span class="self">self</span>.closure,
+<a href=#625 id=625 data-nosnippet>625</a>            state: state::Verify {
+<a href=#626 id=626 data-nosnippet>626</a>                vm,
+<a href=#627 id=627 data-nosnippet>627</a>                keys,
+<a href=#628 id=628 data-nosnippet>628</a>                tls_transcript,
+<a href=#629 id=629 data-nosnippet>629</a>                request,
+<a href=#630 id=630 data-nosnippet>630</a>                handshake,
+<a href=#631 id=631 data-nosnippet>631</a>                transcript,
+<a href=#632 id=632 data-nosnippet>632</a>            },
+<a href=#633 id=633 data-nosnippet>633</a>        })
+<a href=#634 id=634 data-nosnippet>634</a>    }
 <a href=#635 id=635 data-nosnippet>635</a>
-<a href=#636 id=636 data-nosnippet>636</a><span class="kw">impl </span>Verifier&lt;state::Verify&gt; {
-<a href=#637 id=637 data-nosnippet>637</a>    <span class="doccomment">/// Returns the proving request.
-<a href=#638 id=638 data-nosnippet>638</a>    </span><span class="kw">pub fn </span>request(<span class="kw-2">&amp;</span><span class="self">self</span>) -&gt; <span class="kw-2">&amp;</span>ProveRequest {
-<a href=#639 id=639 data-nosnippet>639</a>        <span class="kw-2">&amp;</span><span class="self">self</span>.state.request
+<a href=#636 id=636 data-nosnippet>636</a>    <span class="doccomment">/// Closes the connection with the prover.
+<a href=#637 id=637 data-nosnippet>637</a>    </span><span class="attr">#[instrument(parent = <span class="kw-2">&amp;</span><span class="self">self</span>.span, level = <span class="string">"info"</span>, skip_all, err)]
+<a href=#638 id=638 data-nosnippet>638</a>    </span><span class="kw">pub async fn </span>close(<span class="self">self</span>) -&gt; <span class="prelude-ty">Result</span>&lt;()&gt; {
+<a href=#639 id=639 data-nosnippet>639</a>        <span class="prelude-val">Ok</span>(())
 <a href=#640 id=640 data-nosnippet>640</a>    }
-<a href=#641 id=641 data-nosnippet>641</a>
-<a href=#642 id=642 data-nosnippet>642</a>    <span class="doccomment">/// Accepts the proving request.
-<a href=#643 id=643 data-nosnippet>643</a>    </span><span class="kw">pub async fn </span>accept(<span class="kw-2">mut </span><span class="self">self</span>) -&gt; <span class="prelude-ty">Result</span>&lt;(VerifierOutput, Verifier&lt;state::Committed&gt;)&gt; {
-<a href=#644 id=644 data-nosnippet>644</a>        <span class="kw">let </span><span class="kw-2">mut </span>ctx = <span class="self">self
-<a href=#645 id=645 data-nosnippet>645</a>            </span>.ctx
-<a href=#646 id=646 data-nosnippet>646</a>            .take()
-<a href=#647 id=647 data-nosnippet>647</a>            .ok_or_else(|| Error::internal().with_msg(<span class="string">"verification context was dropped"</span>))<span class="question-mark">?</span>;
-<a href=#648 id=648 data-nosnippet>648</a>        <span class="kw">let </span>state::Verify {
-<a href=#649 id=649 data-nosnippet>649</a>            <span class="kw-2">mut </span>vm,
-<a href=#650 id=650 data-nosnippet>650</a>            keys,
-<a href=#651 id=651 data-nosnippet>651</a>            tls_transcript,
-<a href=#652 id=652 data-nosnippet>652</a>            request,
-<a href=#653 id=653 data-nosnippet>653</a>            handshake,
-<a href=#654 id=654 data-nosnippet>654</a>            transcript,
-<a href=#655 id=655 data-nosnippet>655</a>        } = <span class="self">self</span>.state;
-<a href=#656 id=656 data-nosnippet>656</a>
-<a href=#657 id=657 data-nosnippet>657</a>        ctx.io_mut().send(Response::ok()).<span class="kw">await</span>.map_err(|e| {
-<a href=#658 id=658 data-nosnippet>658</a>            Error::io()
-<a href=#659 id=659 data-nosnippet>659</a>                .with_msg(<span class="string">"verification failed to send acceptance"</span>)
-<a href=#660 id=660 data-nosnippet>660</a>                .with_source(e)
-<a href=#661 id=661 data-nosnippet>661</a>        })<span class="question-mark">?</span>;
-<a href=#662 id=662 data-nosnippet>662</a>
-<a href=#663 id=663 data-nosnippet>663</a>        <span class="kw">let </span>cert_verifier = ServerCertVerifier::new(<span class="self">self</span>.config.root_store()).map_err(|e| {
-<a href=#664 id=664 data-nosnippet>664</a>            Error::config()
-<a href=#665 id=665 data-nosnippet>665</a>                .with_msg(<span class="string">"failed to create certificate verifier"</span>)
-<a href=#666 id=666 data-nosnippet>666</a>                .with_source(e)
-<a href=#667 id=667 data-nosnippet>667</a>        })<span class="question-mark">?</span>;
-<a href=#668 id=668 data-nosnippet>668</a>
-<a href=#669 id=669 data-nosnippet>669</a>        <span class="kw">let </span>output = verify::verify(
-<a href=#670 id=670 data-nosnippet>670</a>            <span class="kw-2">&amp;mut </span>ctx,
-<a href=#671 id=671 data-nosnippet>671</a>            <span class="kw-2">&amp;mut </span>vm,
-<a href=#672 id=672 data-nosnippet>672</a>            <span class="kw-2">&amp;</span>keys,
-<a href=#673 id=673 data-nosnippet>673</a>            <span class="kw-2">&amp;</span>cert_verifier,
-<a href=#674 id=674 data-nosnippet>674</a>            <span class="kw-2">&amp;</span>tls_transcript,
-<a href=#675 id=675 data-nosnippet>675</a>            request,
-<a href=#676 id=676 data-nosnippet>676</a>            handshake,
-<a href=#677 id=677 data-nosnippet>677</a>            transcript,
-<a href=#678 id=678 data-nosnippet>678</a>        )
-<a href=#679 id=679 data-nosnippet>679</a>        .<span class="kw">await</span><span class="question-mark">?</span>;
-<a href=#680 id=680 data-nosnippet>680</a>
-<a href=#681 id=681 data-nosnippet>681</a>        <span class="prelude-val">Ok</span>((
-<a href=#682 id=682 data-nosnippet>682</a>            output,
-<a href=#683 id=683 data-nosnippet>683</a>            Verifier {
-<a href=#684 id=684 data-nosnippet>684</a>                config: <span class="self">self</span>.config,
-<a href=#685 id=685 data-nosnippet>685</a>                span: <span class="self">self</span>.span,
-<a href=#686 id=686 data-nosnippet>686</a>                ctx: <span class="prelude-val">Some</span>(ctx),
-<a href=#687 id=687 data-nosnippet>687</a>                mux_handle: <span class="self">self</span>.mux_handle,
-<a href=#688 id=688 data-nosnippet>688</a>                closure: <span class="self">self</span>.closure,
-<a href=#689 id=689 data-nosnippet>689</a>                state: state::Committed {
-<a href=#690 id=690 data-nosnippet>690</a>                    vm,
-<a href=#691 id=691 data-nosnippet>691</a>                    keys,
-<a href=#692 id=692 data-nosnippet>692</a>                    tls_transcript,
-<a href=#693 id=693 data-nosnippet>693</a>                },
-<a href=#694 id=694 data-nosnippet>694</a>            },
-<a href=#695 id=695 data-nosnippet>695</a>        ))
-<a href=#696 id=696 data-nosnippet>696</a>    }
-<a href=#697 id=697 data-nosnippet>697</a>
-<a href=#698 id=698 data-nosnippet>698</a>    <span class="doccomment">/// Rejects the proving request.
-<a href=#699 id=699 data-nosnippet>699</a>    </span><span class="kw">pub async fn </span>reject(<span class="kw-2">mut </span><span class="self">self</span>, msg: <span class="prelude-ty">Option</span>&lt;<span class="kw-2">&amp;</span>str&gt;) -&gt; <span class="prelude-ty">Result</span>&lt;Verifier&lt;state::Committed&gt;&gt; {
-<a href=#700 id=700 data-nosnippet>700</a>        <span class="kw">let </span><span class="kw-2">mut </span>ctx = <span class="self">self
-<a href=#701 id=701 data-nosnippet>701</a>            </span>.ctx
-<a href=#702 id=702 data-nosnippet>702</a>            .take()
-<a href=#703 id=703 data-nosnippet>703</a>            .ok_or_else(|| Error::internal().with_msg(<span class="string">"verification context was dropped"</span>))<span class="question-mark">?</span>;
-<a href=#704 id=704 data-nosnippet>704</a>        <span class="kw">let </span>state::Verify {
-<a href=#705 id=705 data-nosnippet>705</a>            vm,
-<a href=#706 id=706 data-nosnippet>706</a>            keys,
-<a href=#707 id=707 data-nosnippet>707</a>            tls_transcript,
-<a href=#708 id=708 data-nosnippet>708</a>            ..
-<a href=#709 id=709 data-nosnippet>709</a>        } = <span class="self">self</span>.state;
-<a href=#710 id=710 data-nosnippet>710</a>
-<a href=#711 id=711 data-nosnippet>711</a>        ctx.io_mut().send(Response::err(msg)).<span class="kw">await</span>.map_err(|e| {
-<a href=#712 id=712 data-nosnippet>712</a>            Error::io()
-<a href=#713 id=713 data-nosnippet>713</a>                .with_msg(<span class="string">"verification failed to send rejection"</span>)
-<a href=#714 id=714 data-nosnippet>714</a>                .with_source(e)
-<a href=#715 id=715 data-nosnippet>715</a>        })<span class="question-mark">?</span>;
-<a href=#716 id=716 data-nosnippet>716</a>
-<a href=#717 id=717 data-nosnippet>717</a>        <span class="prelude-val">Ok</span>(Verifier {
-<a href=#718 id=718 data-nosnippet>718</a>            config: <span class="self">self</span>.config,
-<a href=#719 id=719 data-nosnippet>719</a>            span: <span class="self">self</span>.span,
-<a href=#720 id=720 data-nosnippet>720</a>            ctx: <span class="prelude-val">Some</span>(ctx),
-<a href=#721 id=721 data-nosnippet>721</a>            mux_handle: <span class="self">self</span>.mux_handle,
-<a href=#722 id=722 data-nosnippet>722</a>            closure: <span class="self">self</span>.closure,
-<a href=#723 id=723 data-nosnippet>723</a>            state: state::Committed {
-<a href=#724 id=724 data-nosnippet>724</a>                vm,
-<a href=#725 id=725 data-nosnippet>725</a>                keys,
-<a href=#726 id=726 data-nosnippet>726</a>                tls_transcript,
-<a href=#727 id=727 data-nosnippet>727</a>            },
-<a href=#728 id=728 data-nosnippet>728</a>        })
-<a href=#729 id=729 data-nosnippet>729</a>    }
-<a href=#730 id=730 data-nosnippet>730</a>}
-<a href=#731 id=731 data-nosnippet>731</a>
-<a href=#732 id=732 data-nosnippet>732</a><span class="kw">fn </span>log_proxy_close_error(peer: <span class="kw-2">&amp;</span>str, err: <span class="kw-2">&amp;</span>std::io::Error) {
-<a href=#733 id=733 data-nosnippet>733</a>    <span class="kw">if </span>is_transport_gone(err) {
-<a href=#734 id=734 data-nosnippet>734</a>        <span class="macro">debug!</span>(
-<a href=#735 id=735 data-nosnippet>735</a>            <span class="string">"failed to close {peer} transport write half: {err}; \
-<a href=#736 id=736 data-nosnippet>736</a>             the peer may already be gone and the transport FIN may not have been delivered"
-<a href=#737 id=737 data-nosnippet>737</a>        </span>);
-<a href=#738 id=738 data-nosnippet>738</a>    } <span class="kw">else </span>{
-<a href=#739 id=739 data-nosnippet>739</a>        <span class="macro">warn!</span>(
-<a href=#740 id=740 data-nosnippet>740</a>            <span class="string">"failed to close {peer} transport write half: {err}; \
-<a href=#741 id=741 data-nosnippet>741</a>             the transport FIN may not have been delivered"
-<a href=#742 id=742 data-nosnippet>742</a>        </span>);
-<a href=#743 id=743 data-nosnippet>743</a>    }
-<a href=#744 id=744 data-nosnippet>744</a>}
+<a href=#641 id=641 data-nosnippet>641</a>}
+<a href=#642 id=642 data-nosnippet>642</a>
+<a href=#643 id=643 data-nosnippet>643</a><span class="kw">impl </span>Verifier&lt;state::Verify&gt; {
+<a href=#644 id=644 data-nosnippet>644</a>    <span class="doccomment">/// Returns the proving request.
+<a href=#645 id=645 data-nosnippet>645</a>    </span><span class="kw">pub fn </span>request(<span class="kw-2">&amp;</span><span class="self">self</span>) -&gt; <span class="kw-2">&amp;</span>ProveRequest {
+<a href=#646 id=646 data-nosnippet>646</a>        <span class="kw-2">&amp;</span><span class="self">self</span>.state.request
+<a href=#647 id=647 data-nosnippet>647</a>    }
+<a href=#648 id=648 data-nosnippet>648</a>
+<a href=#649 id=649 data-nosnippet>649</a>    <span class="doccomment">/// Accepts the proving request.
+<a href=#650 id=650 data-nosnippet>650</a>    </span><span class="kw">pub async fn </span>accept(<span class="kw-2">mut </span><span class="self">self</span>) -&gt; <span class="prelude-ty">Result</span>&lt;(VerifierOutput, Verifier&lt;state::Committed&gt;)&gt; {
+<a href=#651 id=651 data-nosnippet>651</a>        <span class="kw">let </span><span class="kw-2">mut </span>ctx = <span class="self">self
+<a href=#652 id=652 data-nosnippet>652</a>            </span>.ctx
+<a href=#653 id=653 data-nosnippet>653</a>            .take()
+<a href=#654 id=654 data-nosnippet>654</a>            .ok_or_else(|| Error::internal().with_msg(<span class="string">"verification context was dropped"</span>))<span class="question-mark">?</span>;
+<a href=#655 id=655 data-nosnippet>655</a>        <span class="kw">let </span>state::Verify {
+<a href=#656 id=656 data-nosnippet>656</a>            <span class="kw-2">mut </span>vm,
+<a href=#657 id=657 data-nosnippet>657</a>            keys,
+<a href=#658 id=658 data-nosnippet>658</a>            tls_transcript,
+<a href=#659 id=659 data-nosnippet>659</a>            request,
+<a href=#660 id=660 data-nosnippet>660</a>            handshake,
+<a href=#661 id=661 data-nosnippet>661</a>            transcript,
+<a href=#662 id=662 data-nosnippet>662</a>        } = <span class="self">self</span>.state;
+<a href=#663 id=663 data-nosnippet>663</a>
+<a href=#664 id=664 data-nosnippet>664</a>        <span class="kw">if let </span><span class="prelude-val">Some</span>(msg) = prove_request_rejection(
+<a href=#665 id=665 data-nosnippet>665</a>            tls_transcript.version(),
+<a href=#666 id=666 data-nosnippet>666</a>            request.server_identity(),
+<a href=#667 id=667 data-nosnippet>667</a>            handshake.is_some(),
+<a href=#668 id=668 data-nosnippet>668</a>        ) {
+<a href=#669 id=669 data-nosnippet>669</a>            ctx.io_mut()
+<a href=#670 id=670 data-nosnippet>670</a>                .send(Response::err(<span class="prelude-val">Some</span>(msg)))
+<a href=#671 id=671 data-nosnippet>671</a>                .<span class="kw">await
+<a href=#672 id=672 data-nosnippet>672</a>                </span>.map_err(|e| {
+<a href=#673 id=673 data-nosnippet>673</a>                    Error::io()
+<a href=#674 id=674 data-nosnippet>674</a>                        .with_msg(<span class="string">"verification failed to send rejection"</span>)
+<a href=#675 id=675 data-nosnippet>675</a>                        .with_source(e)
+<a href=#676 id=676 data-nosnippet>676</a>                })<span class="question-mark">?</span>;
+<a href=#677 id=677 data-nosnippet>677</a>            <span class="kw">return </span><span class="prelude-val">Err</span>(Error::config().with_msg(msg));
+<a href=#678 id=678 data-nosnippet>678</a>        }
+<a href=#679 id=679 data-nosnippet>679</a>
+<a href=#680 id=680 data-nosnippet>680</a>        ctx.io_mut().send(Response::ok()).<span class="kw">await</span>.map_err(|e| {
+<a href=#681 id=681 data-nosnippet>681</a>            Error::io()
+<a href=#682 id=682 data-nosnippet>682</a>                .with_msg(<span class="string">"verification failed to send acceptance"</span>)
+<a href=#683 id=683 data-nosnippet>683</a>                .with_source(e)
+<a href=#684 id=684 data-nosnippet>684</a>        })<span class="question-mark">?</span>;
+<a href=#685 id=685 data-nosnippet>685</a>
+<a href=#686 id=686 data-nosnippet>686</a>        <span class="kw">let </span>cert_verifier = ServerCertVerifier::new(<span class="self">self</span>.config.root_store()).map_err(|e| {
+<a href=#687 id=687 data-nosnippet>687</a>            Error::config()
+<a href=#688 id=688 data-nosnippet>688</a>                .with_msg(<span class="string">"failed to create certificate verifier"</span>)
+<a href=#689 id=689 data-nosnippet>689</a>                .with_source(e)
+<a href=#690 id=690 data-nosnippet>690</a>        })<span class="question-mark">?</span>;
+<a href=#691 id=691 data-nosnippet>691</a>
+<a href=#692 id=692 data-nosnippet>692</a>        <span class="kw">let </span>output = verify::verify(
+<a href=#693 id=693 data-nosnippet>693</a>            <span class="kw-2">&amp;mut </span>ctx,
+<a href=#694 id=694 data-nosnippet>694</a>            <span class="kw-2">&amp;mut </span>vm,
+<a href=#695 id=695 data-nosnippet>695</a>            <span class="kw-2">&amp;</span>keys,
+<a href=#696 id=696 data-nosnippet>696</a>            <span class="kw-2">&amp;</span>cert_verifier,
+<a href=#697 id=697 data-nosnippet>697</a>            <span class="kw-2">&amp;</span>tls_transcript,
+<a href=#698 id=698 data-nosnippet>698</a>            request,
+<a href=#699 id=699 data-nosnippet>699</a>            handshake,
+<a href=#700 id=700 data-nosnippet>700</a>            transcript,
+<a href=#701 id=701 data-nosnippet>701</a>        )
+<a href=#702 id=702 data-nosnippet>702</a>        .<span class="kw">await</span><span class="question-mark">?</span>;
+<a href=#703 id=703 data-nosnippet>703</a>
+<a href=#704 id=704 data-nosnippet>704</a>        <span class="prelude-val">Ok</span>((
+<a href=#705 id=705 data-nosnippet>705</a>            output,
+<a href=#706 id=706 data-nosnippet>706</a>            Verifier {
+<a href=#707 id=707 data-nosnippet>707</a>                config: <span class="self">self</span>.config,
+<a href=#708 id=708 data-nosnippet>708</a>                span: <span class="self">self</span>.span,
+<a href=#709 id=709 data-nosnippet>709</a>                ctx: <span class="prelude-val">Some</span>(ctx),
+<a href=#710 id=710 data-nosnippet>710</a>                mux_handle: <span class="self">self</span>.mux_handle,
+<a href=#711 id=711 data-nosnippet>711</a>                closure: <span class="self">self</span>.closure,
+<a href=#712 id=712 data-nosnippet>712</a>                state: state::Committed {
+<a href=#713 id=713 data-nosnippet>713</a>                    vm,
+<a href=#714 id=714 data-nosnippet>714</a>                    keys,
+<a href=#715 id=715 data-nosnippet>715</a>                    tls_transcript,
+<a href=#716 id=716 data-nosnippet>716</a>                },
+<a href=#717 id=717 data-nosnippet>717</a>            },
+<a href=#718 id=718 data-nosnippet>718</a>        ))
+<a href=#719 id=719 data-nosnippet>719</a>    }
+<a href=#720 id=720 data-nosnippet>720</a>
+<a href=#721 id=721 data-nosnippet>721</a>    <span class="doccomment">/// Rejects the proving request.
+<a href=#722 id=722 data-nosnippet>722</a>    </span><span class="kw">pub async fn </span>reject(<span class="kw-2">mut </span><span class="self">self</span>, msg: <span class="prelude-ty">Option</span>&lt;<span class="kw-2">&amp;</span>str&gt;) -&gt; <span class="prelude-ty">Result</span>&lt;Verifier&lt;state::Committed&gt;&gt; {
+<a href=#723 id=723 data-nosnippet>723</a>        <span class="kw">let </span><span class="kw-2">mut </span>ctx = <span class="self">self
+<a href=#724 id=724 data-nosnippet>724</a>            </span>.ctx
+<a href=#725 id=725 data-nosnippet>725</a>            .take()
+<a href=#726 id=726 data-nosnippet>726</a>            .ok_or_else(|| Error::internal().with_msg(<span class="string">"verification context was dropped"</span>))<span class="question-mark">?</span>;
+<a href=#727 id=727 data-nosnippet>727</a>        <span class="kw">let </span>state::Verify {
+<a href=#728 id=728 data-nosnippet>728</a>            vm,
+<a href=#729 id=729 data-nosnippet>729</a>            keys,
+<a href=#730 id=730 data-nosnippet>730</a>            tls_transcript,
+<a href=#731 id=731 data-nosnippet>731</a>            ..
+<a href=#732 id=732 data-nosnippet>732</a>        } = <span class="self">self</span>.state;
+<a href=#733 id=733 data-nosnippet>733</a>
+<a href=#734 id=734 data-nosnippet>734</a>        ctx.io_mut().send(Response::err(msg)).<span class="kw">await</span>.map_err(|e| {
+<a href=#735 id=735 data-nosnippet>735</a>            Error::io()
+<a href=#736 id=736 data-nosnippet>736</a>                .with_msg(<span class="string">"verification failed to send rejection"</span>)
+<a href=#737 id=737 data-nosnippet>737</a>                .with_source(e)
+<a href=#738 id=738 data-nosnippet>738</a>        })<span class="question-mark">?</span>;
+<a href=#739 id=739 data-nosnippet>739</a>
+<a href=#740 id=740 data-nosnippet>740</a>        <span class="prelude-val">Ok</span>(Verifier {
+<a href=#741 id=741 data-nosnippet>741</a>            config: <span class="self">self</span>.config,
+<a href=#742 id=742 data-nosnippet>742</a>            span: <span class="self">self</span>.span,
+<a href=#743 id=743 data-nosnippet>743</a>            ctx: <span class="prelude-val">Some</span>(ctx),
+<a href=#744 id=744 data-nosnippet>744</a>            mux_handle: <span class="self">self</span>.mux_handle,
+<a href=#745 id=745 data-nosnippet>745</a>            closure: <span class="self">self</span>.closure,
+<a href=#746 id=746 data-nosnippet>746</a>            state: state::Committed {
+<a href=#747 id=747 data-nosnippet>747</a>                vm,
+<a href=#748 id=748 data-nosnippet>748</a>                keys,
+<a href=#749 id=749 data-nosnippet>749</a>                tls_transcript,
+<a href=#750 id=750 data-nosnippet>750</a>            },
+<a href=#751 id=751 data-nosnippet>751</a>        })
+<a href=#752 id=752 data-nosnippet>752</a>    }
+<a href=#753 id=753 data-nosnippet>753</a>}
+<a href=#754 id=754 data-nosnippet>754</a>
+<a href=#755 id=755 data-nosnippet>755</a><span class="doccomment">/// Returns a rejection reason if the prove request's server-identity policy is
+<a href=#756 id=756 data-nosnippet>756</a>/// invalid for the negotiated TLS version or inconsistent with its handshake
+<a href=#757 id=757 data-nosnippet>757</a>/// data.
+<a href=#758 id=758 data-nosnippet>758</a></span><span class="kw">fn </span>prove_request_rejection(
+<a href=#759 id=759 data-nosnippet>759</a>    version: TlsVersion,
+<a href=#760 id=760 data-nosnippet>760</a>    server_identity: bool,
+<a href=#761 id=761 data-nosnippet>761</a>    handshake_present: bool,
+<a href=#762 id=762 data-nosnippet>762</a>) -&gt; <span class="prelude-ty">Option</span>&lt;<span class="kw-2">&amp;</span><span class="lifetime">'static </span>str&gt; {
+<a href=#763 id=763 data-nosnippet>763</a>    <span class="kw">if </span>version == TlsVersion::V1_3 &amp;&amp; !server_identity {
+<a href=#764 id=764 data-nosnippet>764</a>        <span class="kw">return </span><span class="prelude-val">Some</span>(<span class="string">"TLS 1.3 does not support hiding the server identity"</span>);
+<a href=#765 id=765 data-nosnippet>765</a>    }
+<a href=#766 id=766 data-nosnippet>766</a>    <span class="kw">if </span>server_identity != handshake_present {
+<a href=#767 id=767 data-nosnippet>767</a>        <span class="kw">return </span><span class="prelude-val">Some</span>(<span class="string">"prove request server_identity does not match handshake data"</span>);
+<a href=#768 id=768 data-nosnippet>768</a>    }
+<a href=#769 id=769 data-nosnippet>769</a>    <span class="prelude-val">None
+<a href=#770 id=770 data-nosnippet>770</a></span>}
+<a href=#771 id=771 data-nosnippet>771</a>
+<a href=#772 id=772 data-nosnippet>772</a><span class="kw">fn </span>log_proxy_close_error(peer: <span class="kw-2">&amp;</span>str, err: <span class="kw-2">&amp;</span>std::io::Error) {
+<a href=#773 id=773 data-nosnippet>773</a>    <span class="kw">if </span>is_transport_gone(err) {
+<a href=#774 id=774 data-nosnippet>774</a>        <span class="macro">debug!</span>(
+<a href=#775 id=775 data-nosnippet>775</a>            <span class="string">"failed to close {peer} transport write half: {err}; \
+<a href=#776 id=776 data-nosnippet>776</a>             the peer may already be gone and the transport FIN may not have been delivered"
+<a href=#777 id=777 data-nosnippet>777</a>        </span>);
+<a href=#778 id=778 data-nosnippet>778</a>    } <span class="kw">else </span>{
+<a href=#779 id=779 data-nosnippet>779</a>        <span class="macro">warn!</span>(
+<a href=#780 id=780 data-nosnippet>780</a>            <span class="string">"failed to close {peer} transport write half: {err}; \
+<a href=#781 id=781 data-nosnippet>781</a>             the transport FIN may not have been delivered"
+<a href=#782 id=782 data-nosnippet>782</a>        </span>);
+<a href=#783 id=783 data-nosnippet>783</a>    }
+<a href=#784 id=784 data-nosnippet>784</a>}
+<a href=#785 id=785 data-nosnippet>785</a>
+<a href=#786 id=786 data-nosnippet>786</a><span class="attr">#[cfg(test)]
+<a href=#787 id=787 data-nosnippet>787</a></span><span class="kw">mod </span>tests {
+<a href=#788 id=788 data-nosnippet>788</a>    <span class="kw">use </span><span class="kw">super</span>::prove_request_rejection;
+<a href=#789 id=789 data-nosnippet>789</a>    <span class="kw">use </span>tlsn_core::connection::TlsVersion;
+<a href=#790 id=790 data-nosnippet>790</a>
+<a href=#791 id=791 data-nosnippet>791</a>    <span class="attr">#[test]
+<a href=#792 id=792 data-nosnippet>792</a>    </span><span class="kw">fn </span>tls12_allows_hidden_or_revealed_identity() {
+<a href=#793 id=793 data-nosnippet>793</a>        <span class="macro">assert!</span>(prove_request_rejection(TlsVersion::V1_2, <span class="bool-val">false</span>, <span class="bool-val">false</span>).is_none());
+<a href=#794 id=794 data-nosnippet>794</a>        <span class="macro">assert!</span>(prove_request_rejection(TlsVersion::V1_2, <span class="bool-val">true</span>, <span class="bool-val">true</span>).is_none());
+<a href=#795 id=795 data-nosnippet>795</a>    }
+<a href=#796 id=796 data-nosnippet>796</a>
+<a href=#797 id=797 data-nosnippet>797</a>    <span class="attr">#[test]
+<a href=#798 id=798 data-nosnippet>798</a>    </span><span class="kw">fn </span>tls13_requires_server_identity_disclosure() {
+<a href=#799 id=799 data-nosnippet>799</a>        <span class="kw">let </span>err = prove_request_rejection(TlsVersion::V1_3, <span class="bool-val">false</span>, <span class="bool-val">false</span>).unwrap();
+<a href=#800 id=800 data-nosnippet>800</a>        <span class="macro">assert!</span>(err.contains(<span class="string">"does not support hiding"</span>));
+<a href=#801 id=801 data-nosnippet>801</a>        <span class="macro">assert!</span>(prove_request_rejection(TlsVersion::V1_3, <span class="bool-val">true</span>, <span class="bool-val">true</span>).is_none());
+<a href=#802 id=802 data-nosnippet>802</a>    }
+<a href=#803 id=803 data-nosnippet>803</a>
+<a href=#804 id=804 data-nosnippet>804</a>    <span class="attr">#[test]
+<a href=#805 id=805 data-nosnippet>805</a>    </span><span class="kw">fn </span>request_identity_flag_must_match_handshake_data() {
+<a href=#806 id=806 data-nosnippet>806</a>        <span class="macro">assert!</span>(prove_request_rejection(TlsVersion::V1_2, <span class="bool-val">true</span>, <span class="bool-val">false</span>).is_some());
+<a href=#807 id=807 data-nosnippet>807</a>        <span class="macro">assert!</span>(prove_request_rejection(TlsVersion::V1_2, <span class="bool-val">false</span>, <span class="bool-val">true</span>).is_some());
+<a href=#808 id=808 data-nosnippet>808</a>        <span class="macro">assert!</span>(prove_request_rejection(TlsVersion::V1_3, <span class="bool-val">true</span>, <span class="bool-val">false</span>).is_some());
+<a href=#809 id=809 data-nosnippet>809</a>    }
+<a href=#810 id=810 data-nosnippet>810</a>}
 </code></pre></div></section></main></body></html>
