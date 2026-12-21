@@ -77,6 +77,15 @@ See the CLI manual for available benching options.
 
 To add or modify benchmarks, see the [`bench.toml`](bench.toml) file.
 
+To measure peak heap memory usage per benchmark, pass `--memory-profile` to
+`runner bench`. Bare `--memory-profile` profiles both sides; use
+`--memory-profile=prover` or `--memory-profile=verifier` to profile a single
+side. This runs each benchmark configuration once with a separate
+memory-profiled native executor (and the wasm executor for the prover when
+using `--target browser`), skips warmup, and records `prover_heap_max_bytes`
+and `verifier_heap_max_bytes` in the output CSV. Sample counts from the config
+or CLI are ignored in this mode.
+
 ## Browser
 
 The harness supports running tests and benches in the browser by setting the `--target browser` flag in the cli.

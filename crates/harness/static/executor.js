@@ -69,7 +69,7 @@ globalThis.connectIoChannel = (url) => new Promise((resolve, reject) => {
 class Executor {
     executor;
 
-    async init(config, loggingConfig) {
+    async init(config, loggingConfig, memoryProfiling = false) {
         try {
             console.log("loading wasm");
             await initWasm();
@@ -78,7 +78,7 @@ class Executor {
             await wasm.initialize(loggingConfig, navigator.hardwareConcurrency);
             console.log("wasm initialized");
             console.log("initializing executor");
-            this.executor = new wasm.WasmExecutor(config);
+            this.executor = new wasm.WasmExecutor(config, memoryProfiling);
             console.log("executor initialized");
         } catch (e) {
             console.error(e);

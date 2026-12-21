@@ -37,6 +37,33 @@ pub struct Cli {
     pub headed: bool,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
+pub enum MemoryProfileRole {
+    Prover,
+    Verifier,
+    Both,
+}
+
+impl MemoryProfileRole {
+    pub fn profiles_prover(self) -> bool {
+        matches!(self, Self::Prover | Self::Both)
+    }
+
+    pub fn profiles_verifier(self) -> bool {
+        matches!(self, Self::Verifier | Self::Both)
+    }
+}
+
+impl std::fmt::Display for MemoryProfileRole {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Prover => write!(f, "prover"),
+            Self::Verifier => write!(f, "verifier"),
+            Self::Both => write!(f, "both"),
+        }
+    }
+}
+
 #[derive(Subcommand)]
 pub enum Command {
     /// runs tests.
@@ -85,6 +112,19 @@ pub enum Command {
         /// for true or `--defer-decryption false` for false.
         #[arg(long, num_args = 0..=1, default_missing_value = "true", value_name = "BOOL")]
         defer_decryption: Option<bool>,
+        /// Measure peak heap memory usage per benchmark using a separate
+        /// memory-profiled native executor, or the wasm executor for browser
+        /// targets. Each benchmark configuration runs once and warmup is
+        /// skipped. Bare `--memory-profile` profiles both sides.
+        #[arg(
+            long,
+            value_enum,
+            num_args = 0..=1,
+            require_equals = true,
+            default_missing_value = "both",
+            value_name = "ROLE"
+        )]
+        memory_profile: Option<MemoryProfileRole>,
     },
     /// serves runner utilities such as the application server fixture, WASM
     /// server and WS proxy.
@@ -166,6 +206,35 @@ mod tests {
         assert_eq!(
             cli.toxiproxy_server,
             PathBuf::from("/opt/toxiproxy/toxiproxy-server")
+        );
+    }
+
+    #[test]
+    fn bench_memory_profile_parses_role_and_defaults_to_both() {
+        match parse_bench(&[]) {
+            Command::Bench { memory_profile, .. } => assert_eq!(memory_profile, None),
+            _ => panic!("expected bench command"),
+        }
+        for (arg, expected) in [
+            ("--memory-profile", MemoryProfileRole::Both),
+            ("--memory-profile=both", MemoryProfileRole::Both),
+            ("--memory-profile=prover", MemoryProfileRole::Prover),
+            ("--memory-profile=verifier", MemoryProfileRole::Verifier),
+        ] {
+            match parse_bench(&[arg]) {
+                Command::Bench { memory_profile, .. } => {
+                    assert_eq!(memory_profile, Some(expected))
+                }
+                _ => panic!("expected bench command"),
+            }
+        }
+        assert!(
+            Cli::try_parse_from([
+                "tlsn-harness-runner",
+                "bench",
+                "--memory-profile=both-sides"
+            ])
+            .is_err()
         );
     }
 

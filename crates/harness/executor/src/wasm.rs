@@ -40,9 +40,14 @@ pub struct WasmExecutor(Executor);
 #[wasm_bindgen]
 impl WasmExecutor {
     #[wasm_bindgen(constructor)]
-    pub fn new(config: JsValue) -> Self {
+    pub fn new(config: JsValue, memory_profiling: bool) -> Self {
         let config: ExecutorConfig = config.into_serde().unwrap();
-        Self(Executor::new(config))
+        let executor = if memory_profiling {
+            Executor::new_with_memory_profiling(config)
+        } else {
+            Executor::new(config)
+        };
+        Self(executor)
     }
 
     #[allow(unused_assignments)]

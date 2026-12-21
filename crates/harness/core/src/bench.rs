@@ -8,7 +8,6 @@ pub const DEFAULT_BANDWIDTH: usize = 1000;
 pub const DEFAULT_UPLOAD_SIZE: usize = 1024;
 pub const DEFAULT_DOWNLOAD_SIZE: usize = 4096;
 pub const DEFAULT_DEFER_DECRYPTION: bool = false;
-pub const DEFAULT_MEMORY_PROFILE: bool = false;
 pub const DEFAULT_REVEAL_ALL: bool = false;
 pub const DEFAULT_PROXY: bool = false;
 pub const DEFAULT_TLS_VERSION: TlsVersion = TlsVersion::V1_2;
@@ -102,7 +101,6 @@ pub const WARM_UP_BENCH: Bench = Bench {
     upload_size: 1024,
     download_size: 4096,
     defer_decryption: false,
-    memory_profile: false,
     reveal_all: true,
     mode: Mode::Mpc,
     tls_version: DEFAULT_TLS_VERSION,
@@ -117,7 +115,6 @@ pub const WARM_UP_BENCH_PROXY: Bench = Bench {
     upload_size: 1024,
     download_size: 4096,
     defer_decryption: false,
-    memory_profile: false,
     reveal_all: true,
     mode: Mode::Proxy,
     tls_version: DEFAULT_TLS_VERSION,
@@ -178,8 +175,6 @@ pub struct BenchGroupItem {
     pub download_size: Option<usize>,
     #[serde(rename = "defer-decryption")]
     pub defer_decryption: Option<bool>,
-    #[serde(rename = "memory-profile")]
-    pub memory_profile: Option<bool>,
     #[serde(rename = "reveal-all")]
     pub reveal_all: Option<bool>,
     /// Benchmark connection mode (`"mpc"` or `"proxy"`).
@@ -204,8 +199,6 @@ pub struct BenchItem {
     pub download_size: Option<usize>,
     #[serde(rename = "defer-decryption")]
     pub defer_decryption: Option<bool>,
-    #[serde(rename = "memory-profile")]
-    pub memory_profile: Option<bool>,
     #[serde(rename = "reveal-all")]
     pub reveal_all: Option<bool>,
     /// Benchmark connection mode (`"mpc"` or `"proxy"`).
@@ -256,10 +249,6 @@ impl BenchItem {
             self.defer_decryption = group.defer_decryption;
         }
 
-        if self.memory_profile.is_none() {
-            self.memory_profile = group.memory_profile;
-        }
-
         if self.reveal_all.is_none() {
             self.reveal_all = group.reveal_all;
         }
@@ -284,7 +273,6 @@ impl BenchItem {
             upload_size: self.upload_size.unwrap_or(DEFAULT_UPLOAD_SIZE),
             download_size: self.download_size.unwrap_or(DEFAULT_DOWNLOAD_SIZE),
             defer_decryption: self.defer_decryption.unwrap_or(DEFAULT_DEFER_DECRYPTION),
-            memory_profile: self.memory_profile.unwrap_or(DEFAULT_MEMORY_PROFILE),
             reveal_all: self.reveal_all.unwrap_or(DEFAULT_REVEAL_ALL),
             mode: resolve_mode(self.mode, self.proxy).unwrap_or(DEFAULT_MODE),
             tls_version: self.tls_version.unwrap_or(DEFAULT_TLS_VERSION),
@@ -305,8 +293,6 @@ pub struct Bench {
     pub download_size: usize,
     #[serde(rename = "defer-decryption")]
     pub defer_decryption: bool,
-    #[serde(rename = "memory-profile")]
-    pub memory_profile: bool,
     #[serde(rename = "reveal-all")]
     pub reveal_all: bool,
     #[serde(default)]
@@ -325,7 +311,7 @@ impl Bench {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum BenchOutput {
     Prover { metrics: ProverMetrics },
-    Verifier,
+    Verifier { metrics: VerifierMetrics },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -352,6 +338,12 @@ pub struct ProverMetrics {
     pub uploaded_total: u64,
     /// Total amount of data downloaded from the verifier in bytes.
     pub downloaded_total: u64,
+    /// Peak heap memory usage in bytes.
+    pub heap_max_bytes: Option<usize>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct VerifierMetrics {
     /// Peak heap memory usage in bytes.
     pub heap_max_bytes: Option<usize>,
 }
@@ -390,12 +382,16 @@ pub struct Measurement {
     pub uploaded_total: u64,
     /// Total amount of data downloaded from the verifier in bytes.
     pub downloaded_total: u64,
-    /// Peak heap memory usage in bytes.
-    pub heap_max_bytes: Option<usize>,
+    /// Peak prover heap memory usage in bytes.
+    #[serde(default, alias = "heap_max_bytes")]
+    pub prover_heap_max_bytes: Option<usize>,
+    /// Peak verifier heap memory usage in bytes.
+    #[serde(default)]
+    pub verifier_heap_max_bytes: Option<usize>,
 }
 
 impl Measurement {
-    pub fn new(config: Bench, metrics: ProverMetrics) -> Self {
+    pub fn new(config: Bench, prover: ProverMetrics, verifier: VerifierMetrics) -> Self {
         let proxy = config.is_proxy();
         Self {
             group: config.group,
@@ -407,16 +403,17 @@ impl Measurement {
             defer_decryption: config.defer_decryption,
             proxy,
             tls_version: config.tls_version,
-            time_preprocess: metrics.time_preprocess,
-            time_online: metrics.time_online,
-            time_total: metrics.time_total,
-            uploaded_preprocess: metrics.uploaded_preprocess,
-            downloaded_preprocess: metrics.downloaded_preprocess,
-            uploaded_online: metrics.uploaded_online,
-            downloaded_online: metrics.downloaded_online,
-            uploaded_total: metrics.uploaded_total,
-            downloaded_total: metrics.downloaded_total,
-            heap_max_bytes: metrics.heap_max_bytes,
+            time_preprocess: prover.time_preprocess,
+            time_online: prover.time_online,
+            time_total: prover.time_total,
+            uploaded_preprocess: prover.uploaded_preprocess,
+            downloaded_preprocess: prover.downloaded_preprocess,
+            uploaded_online: prover.uploaded_online,
+            downloaded_online: prover.downloaded_online,
+            uploaded_total: prover.uploaded_total,
+            downloaded_total: prover.downloaded_total,
+            prover_heap_max_bytes: prover.heap_max_bytes,
+            verifier_heap_max_bytes: verifier.heap_max_bytes,
         }
     }
 }
@@ -705,8 +702,13 @@ mod tests {
             heap_max_bytes: Some(10),
         };
 
-        let measurement = Measurement::new(config, metrics);
+        let verifier_metrics = VerifierMetrics {
+            heap_max_bytes: Some(20),
+        };
+        let measurement = Measurement::new(config, metrics, verifier_metrics);
         assert_eq!(measurement.tls_version, TlsVersion::V1_3);
+        assert_eq!(measurement.prover_heap_max_bytes, Some(10));
+        assert_eq!(measurement.verifier_heap_max_bytes, Some(20));
         assert!(!measurement.proxy);
 
         let mut proxy_config = WARM_UP_BENCH.clone();
@@ -723,6 +725,9 @@ mod tests {
             downloaded_total: 9,
             heap_max_bytes: Some(10),
         };
-        assert!(Measurement::new(proxy_config, metrics).proxy);
+        let verifier_metrics = VerifierMetrics {
+            heap_max_bytes: None,
+        };
+        assert!(Measurement::new(proxy_config, metrics, verifier_metrics).proxy);
     }
 }

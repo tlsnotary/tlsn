@@ -23,8 +23,16 @@ use crate::{
     spawn,
 };
 
-pub async fn bench_prover(provider: &IoProvider, config: &Bench) -> Result<ProverMetrics> {
+pub async fn bench_prover(
+    provider: &IoProvider,
+    config: &Bench,
+    memory_profiling: bool,
+) -> Result<ProverMetrics> {
     let verifier_io = Meter::new(provider.provide_proto_io().await?);
+
+    if memory_profiling {
+        crate::memory::reset();
+    }
 
     let sent = verifier_io.sent();
     let recv = verifier_io.recv();
@@ -161,6 +169,8 @@ pub async fn bench_prover(provider: &IoProvider, config: &Bench) -> Result<Prove
 
     let time_total = time_start.elapsed().as_millis();
 
+    let heap_max_bytes = memory_profiling.then(crate::memory::max_bytes);
+
     Ok(ProverMetrics {
         time_preprocess: time_preprocess as u64,
         time_online: time_online as u64,
@@ -171,7 +181,7 @@ pub async fn bench_prover(provider: &IoProvider, config: &Bench) -> Result<Prove
         downloaded_online,
         uploaded_total: sent.load(Ordering::Relaxed),
         downloaded_total: recv.load(Ordering::Relaxed),
-        heap_max_bytes: None,
+        heap_max_bytes,
     })
 }
 

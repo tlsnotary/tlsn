@@ -22,12 +22,14 @@ use harness_core::{
 use indicatif::{ProgressBar, ProgressStyle};
 use tracing::debug;
 
-use cli::{Cli, Command};
+use cli::{Cli, Command, MemoryProfileRole};
 use executor::Executor;
 use server_fixture::ServerFixture;
 use topology::{Topology, TopologyNode};
 
 use crate::{cli::Route, wasm_server::WasmServer, ws_proxy::WsProxy};
+
+type MeasurementEntry = (Vec<u64>, Option<usize>, Option<usize>);
 
 /// Statistics for a benchmark configuration
 #[derive(Debug, Clone)]
@@ -40,6 +42,8 @@ struct BenchStats {
     proxy: bool,
     tls_version: TlsVersion,
     times: Vec<u64>,
+    prover_heap_max_bytes: Option<usize>,
+    verifier_heap_max_bytes: Option<usize>,
 }
 
 impl BenchStats {
@@ -84,6 +88,16 @@ fn print_bench_summary(stats: &[BenchStats]) {
             stat.download_size / 1024
         );
         println!("  Median:  {:.2}s", stat.median() / 1000.0);
+        let mut heaps = Vec::new();
+        if let Some(heap) = stat.prover_heap_max_bytes {
+            heaps.push(format!("prover {:.2} MiB", heap as f64 / 1024.0 / 1024.0));
+        }
+        if let Some(heap) = stat.verifier_heap_max_bytes {
+            heaps.push(format!("verifier {:.2} MiB", heap as f64 / 1024.0 / 1024.0));
+        }
+        if !heaps.is_empty() {
+            println!("  Peak heap: {}", heaps.join(", "));
+        }
         println!();
     }
 }
@@ -101,7 +115,12 @@ fn bench_config_key(config: &harness_core::bench::Bench) -> String {
     )
 }
 
-fn parse_bench_stats(key: &str, times: Vec<u64>) -> Option<BenchStats> {
+fn parse_bench_stats(
+    key: &str,
+    times: Vec<u64>,
+    prover_heap_max_bytes: Option<usize>,
+    verifier_heap_max_bytes: Option<usize>,
+) -> Option<BenchStats> {
     let parts: Vec<&str> = key.split('|').collect();
     if parts.len() < 7 {
         return None;
@@ -133,6 +152,8 @@ fn parse_bench_stats(key: &str, times: Vec<u64>) -> Option<BenchStats> {
         proxy,
         tls_version,
         times,
+        prover_heap_max_bytes,
+        verifier_heap_max_bytes,
     })
 }
 
@@ -175,7 +196,7 @@ fn collect_display_env_vars() -> Vec<String> {
 }
 
 impl Runner {
-    fn new(cli: &Cli) -> Result<Self> {
+    fn new(cli: &Cli, memory_profile: Option<MemoryProfileRole>) -> Result<Self> {
         let Cli {
             target,
             subnet,
@@ -224,6 +245,7 @@ impl Runner {
                 .build(),
             *target,
             display_env.clone(),
+            memory_profile.is_some_and(|role| role.profiles_prover()),
         );
         let exec_v = Executor::new(
             topology.launch_context(TopologyNode::Verifier),
@@ -234,6 +256,7 @@ impl Runner {
                 .build(),
             Target::Native,
             Vec::new(), // Verifier doesn't need display env
+            memory_profile.is_some_and(|role| role.profiles_verifier()),
         );
 
         Ok(Self {
@@ -280,7 +303,12 @@ pub async fn main() -> Result<()> {
         anyhow::bail!("--headed can only be used with --target browser");
     }
 
-    let mut runner = Runner::new(&cli)?;
+    let memory_profile = match &cli.command {
+        Command::Bench { memory_profile, .. } => *memory_profile,
+        _ => None,
+    };
+
+    let mut runner = Runner::new(&cli, memory_profile)?;
 
     let mut exit_code = 0;
     match cli.command {
@@ -382,18 +410,26 @@ pub async fn main() -> Result<()> {
             tls_version,
             mode,
             defer_decryption,
+            memory_profile,
         } => {
             // Print configuration info
             println!("TLSNotary Benchmark Harness");
             println!("Running benchmarks from: {}", config.display());
             println!("Output will be written to: {}", output.display());
+            if let Some(role) = memory_profile {
+                println!("Memory profiling: {role}");
+            }
             println!();
 
             let items: BenchItems = toml::from_str(&std::fs::read_to_string(config)?)?;
             let output_file = std::fs::File::create(output)?;
             let mut writer = WriterBuilder::new().from_writer(output_file);
 
-            let mut actual_benches = items.to_benches(samples, samples_override);
+            let mut actual_benches = if memory_profile.is_some() {
+                items.to_benches(1, true)
+            } else {
+                items.to_benches(samples, samples_override)
+            };
             if let Some(mode) = mode {
                 for bench in &mut actual_benches {
                     bench.mode = mode;
@@ -403,8 +439,9 @@ pub async fn main() -> Result<()> {
             let has_proxy = actual_benches.iter().any(|b| b.is_proxy());
             let has_mpc = actual_benches.iter().any(|b| !b.is_proxy());
 
+            let include_warmup = !skip_warmup && memory_profile.is_none();
             let mut benches = Vec::new();
-            if !skip_warmup {
+            if include_warmup {
                 if has_mpc {
                     benches.extend(vec![WARM_UP_BENCH; 3]);
                 }
@@ -452,12 +489,12 @@ pub async fn main() -> Result<()> {
             pb.enable_steady_tick(Duration::from_millis(250));
 
             // Collect measurements for stats
-            let mut measurements_by_config: HashMap<String, Vec<u64>> = HashMap::new();
+            let mut measurements_by_config: HashMap<String, MeasurementEntry> = HashMap::new();
 
-            let warmup_count = if skip_warmup {
-                0
-            } else {
+            let warmup_count = if include_warmup {
                 (if has_mpc { 3 } else { 0 }) + (if has_proxy { 3 } else { 0 })
+            } else {
+                0
             };
 
             for (idx, config) in benches.iter().enumerate() {
@@ -488,7 +525,7 @@ pub async fn main() -> Result<()> {
 
                 debug!("Starting bench in group {:?}", config.group);
 
-                let (output, _) = tokio::try_join!(
+                let (prover_output, verifier_output) = tokio::try_join!(
                     runner.exec_p.bench(BenchCmd {
                         config: config.clone(),
                         role: Role::Prover,
@@ -499,20 +536,34 @@ pub async fn main() -> Result<()> {
                     })
                 )?;
 
-                let BenchOutput::Prover { metrics } = output else {
+                let BenchOutput::Prover {
+                    metrics: prover_metrics,
+                } = prover_output
+                else {
                     panic!("expected prover output");
+                };
+                let BenchOutput::Verifier {
+                    metrics: verifier_metrics,
+                } = verifier_output
+                else {
+                    panic!("expected verifier output");
                 };
 
                 // Collect metrics for stats (skip warmup benches)
                 if !is_warmup {
                     let config_key = bench_config_key(config);
-                    measurements_by_config
-                        .entry(config_key)
-                        .or_default()
-                        .push(metrics.time_total);
+                    let entry = measurements_by_config.entry(config_key).or_default();
+                    entry.0.push(prover_metrics.time_total);
+                    if let Some(heap) = prover_metrics.heap_max_bytes {
+                        entry.1 = Some(entry.1.map_or(heap, |prev| prev.max(heap)));
+                    }
+                    if let Some(heap) = verifier_metrics.heap_max_bytes {
+                        entry.2 = Some(entry.2.map_or(heap, |prev| prev.max(heap)));
+                    }
                 }
 
-                let measurement = Measurement::new(config.clone(), metrics);
+                let measurement =
+                    Measurement::new(config.clone(), prover_metrics, verifier_metrics);
 
                 writer.serialize(measurement)?;
                 writer.flush()?;
@@ -524,9 +575,9 @@ pub async fn main() -> Result<()> {
 
             // Compute and print statistics
             let mut all_stats: Vec<BenchStats> = Vec::new();
-            for (key, times) in measurements_by_config {
+            for (key, (times, prover_heap, verifier_heap)) in measurements_by_config {
                 // Parse back the config from the key
-                if let Some(stats) = parse_bench_stats(&key, times) {
+                if let Some(stats) = parse_bench_stats(&key, times, prover_heap, verifier_heap) {
                     all_stats.push(stats);
                 }
             }
@@ -624,6 +675,8 @@ mod tests {
             proxy: false,
             tls_version: TlsVersion::V1_2,
             times: vec![],
+            prover_heap_max_bytes: None,
+            verifier_heap_max_bytes: None,
         };
         assert_eq!(stats.median(), 0.0);
 
@@ -646,7 +699,7 @@ mod tests {
         config.tls_version = TlsVersion::V1_3;
 
         let key = bench_config_key(&config);
-        let stats = parse_bench_stats(&key, vec![10, 20]).unwrap();
+        let stats = parse_bench_stats(&key, vec![10, 20], Some(100), Some(200)).unwrap();
         assert_eq!(stats.group.as_deref(), Some("g"));
         assert_eq!(stats.bandwidth, 123);
         assert_eq!(stats.latency, 45);
@@ -655,16 +708,18 @@ mod tests {
         assert!(stats.proxy);
         assert_eq!(stats.tls_version, TlsVersion::V1_3);
         assert_eq!(stats.times, vec![10, 20]);
+        assert_eq!(stats.prover_heap_max_bytes, Some(100));
+        assert_eq!(stats.verifier_heap_max_bytes, Some(200));
     }
 
     #[test]
     fn parse_bench_stats_handles_unnamed_group_and_rejects_malformed_key() {
         let config = WARM_UP_BENCH.clone();
         let key = bench_config_key(&config);
-        let stats = parse_bench_stats(&key, vec![1]).unwrap();
+        let stats = parse_bench_stats(&key, vec![1], None, None).unwrap();
         assert_eq!(stats.group, None);
         assert_eq!(stats.tls_version, TlsVersion::V1_2);
 
-        assert!(parse_bench_stats("too|short", vec![]).is_none());
+        assert!(parse_bench_stats("too|short", vec![], None, None).is_none());
     }
 }

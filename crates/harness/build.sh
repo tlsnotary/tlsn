@@ -13,6 +13,7 @@ mkdir -p bin
 
 cp ../../target/release/tlsn-harness-runner bin/runner
 cp ../../target/release/tlsn-harness-executor-native bin/executor-native
+cp ../../target/release/tlsn-harness-executor-native-memory bin/executor-native-memory
 cp ../../target/release/tlsn-server-fixture bin/server-fixture
 cp ../../target/release/tlsn-harness-wasm-server bin/wasm-server
 cp ../../target/release/tlsn-harness-plot bin/tlsn-harness-plot

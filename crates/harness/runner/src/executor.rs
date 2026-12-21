@@ -33,6 +33,7 @@ pub struct Executor {
     /// Display environment variables for headed mode (X11/Wayland).
     /// Empty means headless mode.
     display_env: Vec<String>,
+    memory_profile: bool,
     state: State,
 }
 
@@ -59,12 +60,14 @@ impl Executor {
         config: ExecutorConfig,
         target: Target,
         display_env: Vec<String>,
+        memory_profile: bool,
     ) -> Self {
         Self {
             launch,
             config,
             target,
             display_env,
+            memory_profile,
             state: State::Init,
         }
     }
@@ -73,7 +76,19 @@ impl Executor {
         match self.target {
             Target::Native => {
                 let current_path = std::env::current_exe().unwrap();
-                let executor_path = current_path.parent().unwrap().join("executor-native");
+                let executor_bin = if self.memory_profile {
+                    "executor-native-memory"
+                } else {
+                    "executor-native"
+                };
+                let executor_path = current_path.parent().unwrap().join(executor_bin);
+                if !executor_path.exists() {
+                    return Err(anyhow!(
+                        "executor binary not found at {}; run crates/harness/build.sh or build \
+                         the harness executables",
+                        executor_path.display()
+                    ));
+                }
 
                 let rpc_addr = match self.config.id() {
                     Id::Zero => self.config.network().rpc_0.connect,
@@ -269,14 +284,16 @@ impl Executor {
                         (async () => {{
                             const config = JSON.parse('{config}');
                             const loggingConfig = JSON.parse('{logging_config}');
+                            const memoryProfiling = {memory_profiling};
                             console.log("initializing executor", config, "logging:", loggingConfig);
-                            await window.executor.init(config, loggingConfig);
+                            await window.executor.init(config, loggingConfig, memoryProfiling);
                             console.log("executor initialized");
                             return;
                         }})();
                     "#,
                     config = serde_json::to_string(&self.config)?,
-                    logging_config = logging_config_js
+                    logging_config = logging_config_js,
+                    memory_profiling = self.memory_profile
                 ))
                 .await?;
 
