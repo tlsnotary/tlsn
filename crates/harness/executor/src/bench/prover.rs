@@ -3,14 +3,19 @@ use std::{future::IntoFuture, sync::atomic::Ordering};
 use anyhow::Result;
 use futures::{AsyncReadExt, AsyncWriteExt, TryFutureExt};
 
-use harness_core::bench::{Bench, ProverMetrics, TlsVersion as BenchTlsVersion};
+use harness_core::bench::{
+    Bench, NetworkSetting as BenchNetworkSetting, ProverMetrics, TlsVersion as BenchTlsVersion,
+};
 use tlsn::{
     Session,
     config::{
         prove::ProveConfig,
         prover::ProverConfig,
         tls::TlsClientConfig,
-        tls_commit::{mpc::MpcTlsConfig, proxy::ProxyTlsConfig},
+        tls_commit::{
+            mpc::{MpcTlsConfig, NetworkSetting},
+            proxy::ProxyTlsConfig,
+        },
     },
     connection::{DnsName, ServerName},
     webpki::{CertificateDer, RootCertStore},
@@ -99,7 +104,8 @@ pub async fn bench_prover(
             let mut builder = MpcTlsConfig::builder()
                 .max_sent_data(config.upload_size)
                 .defer_decryption_from_start(config.defer_decryption)
-                .tls_version(tls_version);
+                .tls_version(tls_version)
+                .network(bench_network_setting(config.mpc_network));
 
             if !config.defer_decryption {
                 builder = builder.max_recv_data_online(config.download_size + RECV_PADDING);
@@ -192,10 +198,20 @@ fn bench_tls_version(tls_version: BenchTlsVersion) -> tlsn::connection::TlsVersi
     }
 }
 
+fn bench_network_setting(setting: BenchNetworkSetting) -> NetworkSetting {
+    match setting {
+        BenchNetworkSetting::Bandwidth => NetworkSetting::Bandwidth,
+        BenchNetworkSetting::Latency => NetworkSetting::Latency,
+    }
+}
+
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
-    use super::bench_tls_version;
-    use harness_core::bench::TlsVersion as BenchTlsVersion;
+    use super::{bench_network_setting, bench_tls_version};
+    use harness_core::bench::{
+        NetworkSetting as BenchNetworkSetting, TlsVersion as BenchTlsVersion,
+    };
+    use tlsn::config::tls_commit::mpc::NetworkSetting;
 
     #[test]
     fn maps_bench_tls_versions() {
@@ -207,5 +223,17 @@ mod tests {
             bench_tls_version(BenchTlsVersion::V1_3),
             tlsn::connection::TlsVersion::V1_3
         );
+    }
+
+    #[test]
+    fn maps_bench_network_settings() {
+        assert!(matches!(
+            bench_network_setting(BenchNetworkSetting::Bandwidth),
+            NetworkSetting::Bandwidth
+        ));
+        assert!(matches!(
+            bench_network_setting(BenchNetworkSetting::Latency),
+            NetworkSetting::Latency
+        ));
     }
 }

@@ -16,6 +16,7 @@
 
 [[group]]
 name = "download_sweep"
+samples = 5
 bandwidth = 100
 protocol_latency = 25
 upload-size = 1024
@@ -39,14 +40,6 @@ download-size = 10240
 [[bench]]
 group = "download_sweep"
 download-size = 20480
-
-[[bench]]
-group = "download_sweep"
-download-size = 30720
-
-[[bench]]
-group = "download_sweep"
-download-size = 40960
 
 [[bench]]
 group = "download_sweep"

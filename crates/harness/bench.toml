@@ -19,8 +19,13 @@
 # bench entry to benchmark proxy mode, or pass `--mode proxy` to override all
 # benchmarks from the command line.
 #
-# Deferred decryption defaults to false. Set `defer-decryption = true` on a
-# group or bench entry to enable it, or pass `--defer-decryption` on the command
+# Deferred decryption defaults to true. Set `defer-decryption = false` on a
+# group or bench entry to disable it, or pass `--defer-decryption false` on the
+# command line.
+#
+# MPC network setting defaults to `mpc-network = "latency"`. Set
+# `mpc-network = "bandwidth"` on a group or bench entry to optimize for
+# high-bandwidth networks, or pass `--mpc-network bandwidth` on the command
 # line.
 
 #### Cable/DSL Home Internet ####

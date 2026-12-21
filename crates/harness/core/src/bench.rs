@@ -7,10 +7,46 @@ pub const DEFAULT_APP_LATENCY: usize = 50;
 pub const DEFAULT_BANDWIDTH: usize = 1000;
 pub const DEFAULT_UPLOAD_SIZE: usize = 1024;
 pub const DEFAULT_DOWNLOAD_SIZE: usize = 4096;
-pub const DEFAULT_DEFER_DECRYPTION: bool = false;
+pub const DEFAULT_DEFER_DECRYPTION: bool = true;
 pub const DEFAULT_REVEAL_ALL: bool = false;
 pub const DEFAULT_PROXY: bool = false;
 pub const DEFAULT_TLS_VERSION: TlsVersion = TlsVersion::V1_2;
+pub const DEFAULT_NETWORK_SETTING: NetworkSetting = NetworkSetting::Latency;
+
+/// MPC-TLS network optimization setting.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum NetworkSetting {
+    /// Reduces network round-trips at the expense of consuming more bandwidth.
+    #[serde(rename = "bandwidth", alias = "Bandwidth")]
+    Bandwidth,
+    /// Reduces network bandwidth utilization at the expense of more round-trips.
+    #[default]
+    #[serde(rename = "latency", alias = "Latency")]
+    Latency,
+}
+
+impl fmt::Display for NetworkSetting {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Bandwidth => write!(f, "bandwidth"),
+            Self::Latency => write!(f, "latency"),
+        }
+    }
+}
+
+impl FromStr for NetworkSetting {
+    type Err = String;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        match s {
+            "bandwidth" | "Bandwidth" | "BANDWIDTH" => Ok(Self::Bandwidth),
+            "latency" | "Latency" | "LATENCY" => Ok(Self::Latency),
+            _ => Err(format!(
+                "invalid MPC network setting: {s:?} (expected bandwidth or latency)"
+            )),
+        }
+    }
+}
 
 /// Benchmark connection mode.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -100,10 +136,11 @@ pub const WARM_UP_BENCH: Bench = Bench {
     bandwidth: 1000,
     upload_size: 1024,
     download_size: 4096,
-    defer_decryption: false,
+    defer_decryption: DEFAULT_DEFER_DECRYPTION,
     reveal_all: true,
     mode: Mode::Mpc,
     tls_version: DEFAULT_TLS_VERSION,
+    mpc_network: DEFAULT_NETWORK_SETTING,
 };
 
 pub const WARM_UP_BENCH_PROXY: Bench = Bench {
@@ -114,10 +151,11 @@ pub const WARM_UP_BENCH_PROXY: Bench = Bench {
     bandwidth: 1000,
     upload_size: 1024,
     download_size: 4096,
-    defer_decryption: false,
+    defer_decryption: DEFAULT_DEFER_DECRYPTION,
     reveal_all: true,
     mode: Mode::Proxy,
     tls_version: DEFAULT_TLS_VERSION,
+    mpc_network: DEFAULT_NETWORK_SETTING,
 };
 
 #[derive(Deserialize)]
@@ -183,6 +221,8 @@ pub struct BenchGroupItem {
     pub proxy: Option<bool>,
     #[serde(rename = "tls-version")]
     pub tls_version: Option<TlsVersion>,
+    #[serde(rename = "mpc-network")]
+    pub mpc_network: Option<NetworkSetting>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -207,6 +247,8 @@ pub struct BenchItem {
     pub proxy: Option<bool>,
     #[serde(rename = "tls-version")]
     pub tls_version: Option<TlsVersion>,
+    #[serde(rename = "mpc-network")]
+    pub mpc_network: Option<NetworkSetting>,
 }
 
 fn resolve_mode(mode: Option<BenchMode>, proxy: Option<bool>) -> Option<BenchMode> {
@@ -261,6 +303,10 @@ impl BenchItem {
         if self.tls_version.is_none() {
             self.tls_version = group.tls_version;
         }
+
+        if self.mpc_network.is_none() {
+            self.mpc_network = group.mpc_network;
+        }
     }
 
     pub fn into_bench(&self) -> Bench {
@@ -276,6 +322,7 @@ impl BenchItem {
             reveal_all: self.reveal_all.unwrap_or(DEFAULT_REVEAL_ALL),
             mode: resolve_mode(self.mode, self.proxy).unwrap_or(DEFAULT_MODE),
             tls_version: self.tls_version.unwrap_or(DEFAULT_TLS_VERSION),
+            mpc_network: self.mpc_network.unwrap_or(DEFAULT_NETWORK_SETTING),
         }
     }
 }
@@ -299,6 +346,8 @@ pub struct Bench {
     pub mode: BenchMode,
     #[serde(rename = "tls-version", default)]
     pub tls_version: TlsVersion,
+    #[serde(rename = "mpc-network", default)]
+    pub mpc_network: NetworkSetting,
 }
 
 impl Bench {
@@ -360,6 +409,8 @@ pub struct Measurement {
     pub proxy: bool,
     #[serde(default)]
     pub tls_version: TlsVersion,
+    #[serde(default)]
+    pub mpc_network: NetworkSetting,
     /// Time taken to preprocess the connection in milliseconds.
     pub time_preprocess: u64,
     /// TLS connection online time in milliseconds.
@@ -403,6 +454,7 @@ impl Measurement {
             defer_decryption: config.defer_decryption,
             proxy,
             tls_version: config.tls_version,
+            mpc_network: config.mpc_network,
             time_preprocess: prover.time_preprocess,
             time_online: prover.time_online,
             time_total: prover.time_total,
@@ -423,7 +475,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn defer_decryption_defaults_to_false_and_inherits() {
+    fn defer_decryption_defaults_to_true_and_inherits() {
         let items: BenchItems = toml::from_str(
             r#"
             [[group]]
@@ -456,7 +508,7 @@ mod tests {
                 .find(|b| b.name.as_deref() == Some(name))
                 .unwrap()
         };
-        assert!(!by_name("default").defer_decryption);
+        assert!(by_name("default").defer_decryption);
         assert!(by_name("inherit").defer_decryption);
         assert!(!by_name("override").defer_decryption);
     }
@@ -576,6 +628,96 @@ mod tests {
             );
         }
         assert!(toml::from_str::<Wrapper>("mode = \"direct\"").is_err());
+    }
+
+    #[test]
+    fn mpc_network_defaults_to_latency() {
+        let items: BenchItems = toml::from_str(
+            r#"
+            [[group]]
+            name = "g"
+
+            [[bench]]
+            group = "g"
+            "#,
+        )
+        .unwrap();
+
+        let benches = items.to_benches(1, false);
+        assert_eq!(benches.len(), 1);
+        assert_eq!(benches[0].mpc_network, NetworkSetting::Latency);
+    }
+
+    #[test]
+    fn mpc_network_inherits_from_group_and_allows_override() {
+        let items: BenchItems = toml::from_str(
+            r#"
+            [[group]]
+            name = "g"
+            mpc-network = "bandwidth"
+
+            [[bench]]
+            group = "g"
+            name = "inherit"
+
+            [[bench]]
+            group = "g"
+            name = "override"
+            mpc-network = "latency"
+            "#,
+        )
+        .unwrap();
+
+        let benches = items.to_benches(1, false);
+        let inherit = benches
+            .iter()
+            .find(|b| b.name.as_deref() == Some("inherit"))
+            .unwrap();
+        let overridden = benches
+            .iter()
+            .find(|b| b.name.as_deref() == Some("override"))
+            .unwrap();
+        assert_eq!(inherit.mpc_network, NetworkSetting::Bandwidth);
+        assert_eq!(overridden.mpc_network, NetworkSetting::Latency);
+    }
+
+    #[test]
+    fn mpc_network_parses_and_formats() {
+        for (input, expected) in [
+            ("bandwidth", NetworkSetting::Bandwidth),
+            ("Bandwidth", NetworkSetting::Bandwidth),
+            ("latency", NetworkSetting::Latency),
+            ("Latency", NetworkSetting::Latency),
+        ] {
+            assert_eq!(input.parse::<NetworkSetting>().unwrap(), expected);
+        }
+        assert_eq!(NetworkSetting::Bandwidth.to_string(), "bandwidth");
+        assert_eq!(NetworkSetting::Latency.to_string(), "latency");
+        assert!("low".parse::<NetworkSetting>().is_err());
+    }
+
+    #[test]
+    fn mpc_network_serde_roundtrip_accepts_aliases() {
+        #[derive(Debug, Serialize, Deserialize)]
+        struct Wrapper {
+            #[serde(rename = "mpc-network")]
+            mpc_network: NetworkSetting,
+        }
+
+        for (input, expected) in [
+            ("bandwidth", NetworkSetting::Bandwidth),
+            ("Bandwidth", NetworkSetting::Bandwidth),
+            ("latency", NetworkSetting::Latency),
+            ("Latency", NetworkSetting::Latency),
+        ] {
+            let wrapper: Wrapper = toml::from_str(&format!("mpc-network = \"{input}\"")).unwrap();
+            assert_eq!(wrapper.mpc_network, expected);
+        }
+        let serialized = toml::to_string(&Wrapper {
+            mpc_network: NetworkSetting::Bandwidth,
+        })
+        .unwrap();
+        assert_eq!(serialized.trim(), "mpc-network = \"bandwidth\"");
     }
 
     #[test]
@@ -713,6 +855,7 @@ mod tests {
 
         let mut proxy_config = WARM_UP_BENCH.clone();
         proxy_config.mode = BenchMode::Proxy;
+        proxy_config.mpc_network = NetworkSetting::Bandwidth;
         let metrics = ProverMetrics {
             time_preprocess: 1,
             time_online: 2,
@@ -728,6 +871,8 @@ mod tests {
         let verifier_metrics = VerifierMetrics {
             heap_max_bytes: None,
         };
-        assert!(Measurement::new(proxy_config, metrics, verifier_metrics).proxy);
+        let measurement = Measurement::new(proxy_config, metrics, verifier_metrics);
+        assert!(measurement.proxy);
+        assert_eq!(measurement.mpc_network, NetworkSetting::Bandwidth);
     }
 }

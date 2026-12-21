@@ -113,6 +113,14 @@ impl Topology {
         }
     }
 
+    /// Returns whether traffic shaping uses the Toxiproxy proxy backend.
+    pub fn uses_toxiproxy(&self) -> bool {
+        matches!(
+            self,
+            Self::Loopback(topology) if topology.backend() == ProxyBackend::Toxiproxy
+        )
+    }
+
     /// Returns whether traffic shaping applies to persistent network resources
     /// that can be reconfigured out-of-band with `set-network`.
     pub fn supports_persistent_shaping(&self) -> bool {
@@ -229,6 +237,36 @@ mod tests {
         assert!(topology.launch_context(TopologyNode::App).is_local());
         assert!(topology.create().is_ok());
         assert!(topology.delete().is_ok());
+    }
+
+    #[test]
+    fn toxiproxy_backend_is_reported_only_for_loopback() {
+        let loopback_forwarder = Topology::new(
+            TopologyKind::Loopback,
+            subnet(),
+            ProxyBackend::Forwarder,
+            Path::new("toxiproxy-server"),
+        )
+        .unwrap();
+        assert!(!loopback_forwarder.uses_toxiproxy());
+
+        let loopback_toxiproxy = Topology::new(
+            TopologyKind::Loopback,
+            subnet(),
+            ProxyBackend::Toxiproxy,
+            Path::new("toxiproxy-server"),
+        )
+        .unwrap();
+        assert!(loopback_toxiproxy.uses_toxiproxy());
+
+        let netns = Topology::new(
+            TopologyKind::Netns,
+            subnet(),
+            ProxyBackend::Toxiproxy,
+            Path::new("toxiproxy-server"),
+        )
+        .unwrap();
+        assert!(!netns.uses_toxiproxy());
     }
 
     #[tokio::test]

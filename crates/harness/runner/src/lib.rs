@@ -15,7 +15,10 @@ use csv::WriterBuilder;
 use harness_core::{
     ExecutorConfig, Id, IoMode, Role, TEST_APP_BANDWIDTH, TEST_APP_DELAY, TEST_PROTO_BANDWIDTH,
     TEST_PROTO_DELAY,
-    bench::{BenchItems, BenchOutput, Measurement, TlsVersion, WARM_UP_BENCH, WARM_UP_BENCH_PROXY},
+    bench::{
+        BenchItems, BenchOutput, Measurement, NetworkSetting, TlsVersion, WARM_UP_BENCH,
+        WARM_UP_BENCH_PROXY,
+    },
     rpc::{BenchCmd, TestCmd},
     test::TestStatus,
 };
@@ -41,6 +44,7 @@ struct BenchStats {
     download_size: usize,
     proxy: bool,
     tls_version: TlsVersion,
+    mpc_network: NetworkSetting,
     times: Vec<u64>,
     prover_heap_max_bytes: Option<usize>,
     verifier_heap_max_bytes: Option<usize>,
@@ -77,11 +81,17 @@ fn print_bench_summary(stats: &[BenchStats]) {
     for stat in stats {
         let group_name = stat.group.as_deref().unwrap_or("unnamed");
         let mode = if stat.proxy { "proxy" } else { "mpc" };
+        let network = if stat.proxy {
+            String::new()
+        } else {
+            format!(", network {}", stat.mpc_network)
+        };
         println!(
-            "{} [{}, TLS {}] ({} Mbps, {}ms latency, {}KB↑ {}KB↓):",
+            "{} [{}, TLS {}{}] ({} Mbps, {}ms latency, {}KB↑ {}KB↓):",
             group_name,
             mode,
             stat.tls_version,
+            network,
             stat.bandwidth,
             stat.latency,
             stat.upload_size / 1024,
@@ -104,14 +114,15 @@ fn print_bench_summary(stats: &[BenchStats]) {
 
 fn bench_config_key(config: &harness_core::bench::Bench) -> String {
     format!(
-        "{:?}|{}|{}|{}|{}|{}|{}",
+        "{:?}|{}|{}|{}|{}|{}|{}|{}",
         config.group,
         config.bandwidth,
         config.protocol_latency,
         config.upload_size,
         config.download_size,
         config.is_proxy(),
-        config.tls_version
+        config.tls_version,
+        config.mpc_network
     )
 }
 
@@ -122,7 +133,7 @@ fn parse_bench_stats(
     verifier_heap_max_bytes: Option<usize>,
 ) -> Option<BenchStats> {
     let parts: Vec<&str> = key.split('|').collect();
-    if parts.len() < 7 {
+    if parts.len() < 8 {
         return None;
     }
 
@@ -142,6 +153,7 @@ fn parse_bench_stats(
     let download_size: usize = parts[4].parse().unwrap_or(0);
     let proxy: bool = parts[5].parse().unwrap_or(false);
     let tls_version: TlsVersion = parts[6].parse().unwrap_or_default();
+    let mpc_network: NetworkSetting = parts[7].parse().unwrap_or_default();
 
     Some(BenchStats {
         group,
@@ -151,6 +163,7 @@ fn parse_bench_stats(
         download_size,
         proxy,
         tls_version,
+        mpc_network,
         times,
         prover_heap_max_bytes,
         verifier_heap_max_bytes,
@@ -409,6 +422,7 @@ pub async fn main() -> Result<()> {
             skip_warmup,
             tls_version,
             mode,
+            mpc_network,
             defer_decryption,
             memory_profile,
         } => {
@@ -418,6 +432,20 @@ pub async fn main() -> Result<()> {
             println!("Output will be written to: {}", output.display());
             if let Some(role) = memory_profile {
                 println!("Memory profiling: {role}");
+            }
+            let using_toxiproxy = runner.topology.uses_toxiproxy();
+            if using_toxiproxy {
+                println!();
+                println!(
+                    "Notice: The `toxiproxy` backend approximates network shaping in userspace. \
+                     It limits proxied TCP payload rather than full wire bytes, so it does not \
+                     reproduce `tc`/`netem` behavior exactly. On representative harness \
+                     benchmarks, Toxiproxy results averaged within about 5% of the `netns`/`tc` \
+                     backend, but the difference depends on workload and is not a guarantee. \
+                     Treat these results as approximate and comparable between runs, not as \
+                     absolute network-accurate measurements. Use `--topology netns` when exact \
+                     `tc` behavior is required."
+                );
             }
             println!();
 
@@ -454,6 +482,11 @@ pub async fn main() -> Result<()> {
             if let Some(tls_version) = tls_version {
                 for bench in &mut benches {
                     bench.tls_version = tls_version;
+                }
+            }
+            if let Some(mpc_network) = mpc_network {
+                for bench in &mut benches {
+                    bench.mpc_network = mpc_network;
                 }
             }
             if let Some(defer_decryption) = defer_decryption {
@@ -587,11 +620,18 @@ pub async fn main() -> Result<()> {
                 a.group
                     .cmp(&b.group)
                     .then(a.tls_version.to_string().cmp(&b.tls_version.to_string()))
+                    .then(a.mpc_network.to_string().cmp(&b.mpc_network.to_string()))
                     .then(a.latency.cmp(&b.latency))
                     .then(a.bandwidth.cmp(&b.bandwidth))
             });
 
             print_bench_summary(&all_stats);
+            if using_toxiproxy {
+                println!(
+                    "Source: toxiproxy backend (approximate; typically within ~5% of tc, not \
+                     absolute)"
+                );
+            }
         }
         Command::Serve {} => {
             runner.start_services().await?;
@@ -674,6 +714,7 @@ mod tests {
             download_size: 0,
             proxy: false,
             tls_version: TlsVersion::V1_2,
+            mpc_network: NetworkSetting::Latency,
             times: vec![],
             prover_heap_max_bytes: None,
             verifier_heap_max_bytes: None,
@@ -697,6 +738,7 @@ mod tests {
         config.download_size = 910;
         config.mode = BenchMode::Proxy;
         config.tls_version = TlsVersion::V1_3;
+        config.mpc_network = NetworkSetting::Bandwidth;
 
         let key = bench_config_key(&config);
         let stats = parse_bench_stats(&key, vec![10, 20], Some(100), Some(200)).unwrap();
@@ -707,6 +749,7 @@ mod tests {
         assert_eq!(stats.download_size, 910);
         assert!(stats.proxy);
         assert_eq!(stats.tls_version, TlsVersion::V1_3);
+        assert_eq!(stats.mpc_network, NetworkSetting::Bandwidth);
         assert_eq!(stats.times, vec![10, 20]);
         assert_eq!(stats.prover_heap_max_bytes, Some(100));
         assert_eq!(stats.verifier_heap_max_bytes, Some(200));
@@ -719,6 +762,7 @@ mod tests {
         let stats = parse_bench_stats(&key, vec![1], None, None).unwrap();
         assert_eq!(stats.group, None);
         assert_eq!(stats.tls_version, TlsVersion::V1_2);
+        assert_eq!(stats.mpc_network, NetworkSetting::Latency);
 
         assert!(parse_bench_stats("too|short", vec![], None, None).is_none());
     }

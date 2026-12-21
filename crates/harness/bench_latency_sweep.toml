@@ -14,6 +14,7 @@
 
 [[group]]
 name = "latency_sweep"
+samples = 5
 bandwidth = 100
 upload-size = 1024
 download-size = 2048
@@ -32,15 +33,7 @@ protocol_latency = 50
 
 [[bench]]
 group = "latency_sweep"
-protocol_latency = 75
-
-[[bench]]
-group = "latency_sweep"
 protocol_latency = 100
-
-[[bench]]
-group = "latency_sweep"
-protocol_latency = 150
 
 [[bench]]
 group = "latency_sweep"

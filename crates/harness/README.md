@@ -47,6 +47,22 @@ For local topologies, `--proxy-backend` selects the link proxy backend:
 `toxiproxy`, the server binary is selected with `--toxiproxy-server` or
 `TOXIPROXY_SERVER` (default `toxiproxy-server` on `PATH`).
 
+### Toxiproxy accuracy
+
+The `toxiproxy` proxy backend is intended for local, root-free traffic shaping.
+It approximates the `netns`/`tc` backend rather than reproducing it exactly:
+Toxiproxy shapes proxied TCP payload bytes, while `tc` shapes full network
+packets including protocol headers and kernel ACKs.
+
+On our representative benchmark workloads, Toxiproxy results were on average
+within about 5% of the `netns`/`tc` results, with Toxiproxy typically running
+slightly faster. That gap depends on packet sizes and traffic patterns, so it
+is not a guaranteed bound or a correction factor.
+
+Treat Toxiproxy benchmark results as approximate and useful for relative
+comparisons. If you need measurements backed by Linux `tc`, use
+`--topology netns`.
+
 Before running tests or benchmarks with the netns topology, first set up the
 network.
 

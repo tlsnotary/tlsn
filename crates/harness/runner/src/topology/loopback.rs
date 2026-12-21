@@ -78,6 +78,7 @@ impl ProxyBackend {
 /// backend can replace it without changing the runner, services, or executors.
 pub struct LoopbackTopology {
     local: LocalTopology,
+    backend: ProxyBackend,
 }
 
 impl LoopbackTopology {
@@ -85,7 +86,12 @@ impl LoopbackTopology {
     pub fn with_backend(backend: ProxyBackend, toxiproxy_server: &Path) -> Result<Self> {
         let local =
             LocalTopology::new(|config| backend.build_link_proxies(config, toxiproxy_server))?;
-        Ok(Self { local })
+        Ok(Self { local, backend })
+    }
+
+    /// Returns the selected link proxy backend.
+    pub fn backend(&self) -> ProxyBackend {
+        self.backend
     }
 
     /// Returns the network configuration.

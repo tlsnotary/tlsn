@@ -3,7 +3,7 @@ use std::path::PathBuf;
 use clap::{Parser, Subcommand, ValueEnum};
 use ipnet::Ipv4Net;
 
-use harness_core::bench::{BenchMode, TlsVersion};
+use harness_core::bench::{BenchMode, NetworkSetting, TlsVersion};
 
 use crate::{
     Target,
@@ -106,8 +106,12 @@ pub enum Command {
         /// when neither the configuration nor this option sets a mode.
         #[arg(long)]
         mode: Option<BenchMode>,
+        /// Override the MPC-TLS network setting (bandwidth or latency) for all
+        /// MPC benchmarks, including the setting configured in the bench file.
+        #[arg(long)]
+        mpc_network: Option<NetworkSetting>,
         /// Override deferred decryption for all benchmarks, including the
-        /// value configured in the bench file. Defaults to false when neither
+        /// value configured in the bench file. Defaults to true when neither
         /// the configuration nor this option sets it. Use `--defer-decryption`
         /// for true or `--defer-decryption false` for false.
         #[arg(long, num_args = 0..=1, default_missing_value = "true", value_name = "BOOL")]
@@ -272,6 +276,36 @@ mod tests {
     #[test]
     fn bench_rejects_invalid_mode() {
         assert!(Cli::try_parse_from(["tlsn-harness-runner", "bench", "--mode", "direct"]).is_err());
+    }
+
+    #[test]
+    fn bench_mpc_network_defaults_to_none() {
+        match parse_bench(&[]) {
+            Command::Bench { mpc_network, .. } => assert_eq!(mpc_network, None),
+            _ => panic!("expected bench command"),
+        }
+    }
+
+    #[test]
+    fn bench_parses_mpc_network_override() {
+        for (arg, expected) in [
+            ("bandwidth", NetworkSetting::Bandwidth),
+            ("Bandwidth", NetworkSetting::Bandwidth),
+            ("latency", NetworkSetting::Latency),
+            ("Latency", NetworkSetting::Latency),
+        ] {
+            match parse_bench(&["--mpc-network", arg]) {
+                Command::Bench { mpc_network, .. } => assert_eq!(mpc_network, Some(expected)),
+                _ => panic!("expected bench command"),
+            }
+        }
+    }
+
+    #[test]
+    fn bench_rejects_invalid_mpc_network() {
+        assert!(
+            Cli::try_parse_from(["tlsn-harness-runner", "bench", "--mpc-network", "low"]).is_err()
+        );
     }
 
     #[test]
