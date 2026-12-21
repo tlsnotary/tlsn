@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::{collections::HashMap, path::Path, sync::Arc};
 
 use anyhow::Result;
 use harness_core::network::NetworkConfig;
@@ -6,6 +6,7 @@ use harness_core::network::NetworkConfig;
 use super::{
     forwarder::{Link, LinkConfig, LinkProxy, TcpForwarder},
     local::{LocalTopology, link_endpoint},
+    toxiproxy::{ToxiproxyLinkProxy, ToxiproxyServer},
 };
 
 /// Selects the proxy backend used for shaped links in local topologies.
@@ -14,6 +15,8 @@ pub enum ProxyBackend {
     /// In-process TCP forwarder without traffic shaping.
     #[default]
     Forwarder,
+    /// Proxies managed by a runner-owned toxiproxy-server process.
+    Toxiproxy,
 }
 
 impl ProxyBackend {
@@ -21,12 +24,14 @@ impl ProxyBackend {
     pub const fn name(self) -> &'static str {
         match self {
             Self::Forwarder => "forwarder",
+            Self::Toxiproxy => "toxiproxy",
         }
     }
 
     fn build_link_proxies(
         self,
         config: &NetworkConfig,
+        toxiproxy_server: &Path,
     ) -> Result<HashMap<Link, Box<dyn LinkProxy>>> {
         match self {
             Self::Forwarder => {
@@ -39,6 +44,23 @@ impl ProxyBackend {
                             link.name(),
                             endpoint.connect,
                             endpoint.bind,
+                        )),
+                    );
+                }
+                Ok(proxies)
+            }
+            Self::Toxiproxy => {
+                let server = Arc::new(ToxiproxyServer::new(toxiproxy_server.to_path_buf())?);
+                let mut proxies: HashMap<Link, Box<dyn LinkProxy>> = HashMap::new();
+                for link in [Link::Protocol, Link::App] {
+                    let endpoint = link_endpoint(link, config);
+                    proxies.insert(
+                        link,
+                        Box::new(ToxiproxyLinkProxy::new(
+                            link,
+                            endpoint.connect,
+                            endpoint.bind,
+                            server.clone(),
                         )),
                     );
                 }
@@ -60,8 +82,9 @@ pub struct LoopbackTopology {
 
 impl LoopbackTopology {
     /// Creates a loopback topology using the selected proxy backend.
-    pub fn with_backend(backend: ProxyBackend) -> Result<Self> {
-        let local = LocalTopology::new(|config| backend.build_link_proxies(config))?;
+    pub fn with_backend(backend: ProxyBackend, toxiproxy_server: &Path) -> Result<Self> {
+        let local =
+            LocalTopology::new(|config| backend.build_link_proxies(config, toxiproxy_server))?;
         Ok(Self { local })
     }
 
@@ -131,7 +154,9 @@ mod tests {
 
     #[test]
     fn loopback_config_uses_unique_loopback_ports() {
-        let topology = LoopbackTopology::with_backend(ProxyBackend::default()).unwrap();
+        let topology =
+            LoopbackTopology::with_backend(ProxyBackend::default(), Path::new("toxiproxy-server"))
+                .unwrap();
         let config = topology.config();
 
         let endpoints = [
@@ -178,14 +203,27 @@ mod tests {
 
     #[test]
     fn loopback_default_backend_is_unshaped_forwarder() {
-        let topology = LoopbackTopology::with_backend(ProxyBackend::default()).unwrap();
+        let topology =
+            LoopbackTopology::with_backend(ProxyBackend::default(), Path::new("toxiproxy-server"))
+                .unwrap();
         assert_eq!(ProxyBackend::default().name(), "forwarder");
         assert!(!topology.supports_traffic_shaping());
     }
 
+    #[test]
+    fn loopback_toxiproxy_backend_supports_shaping() {
+        let topology =
+            LoopbackTopology::with_backend(ProxyBackend::Toxiproxy, Path::new("toxiproxy-server"))
+                .unwrap();
+        assert_eq!(ProxyBackend::Toxiproxy.name(), "toxiproxy");
+        assert!(topology.supports_traffic_shaping());
+    }
+
     #[tokio::test]
     async fn loopback_start_forwards_connect_to_bind() {
-        let mut topology = LoopbackTopology::with_backend(ProxyBackend::default()).unwrap();
+        let mut topology =
+            LoopbackTopology::with_backend(ProxyBackend::default(), Path::new("toxiproxy-server"))
+                .unwrap();
         let config = topology.config().clone();
 
         let upstream = AsyncTcpListener::bind(config.app.bind).await.unwrap();

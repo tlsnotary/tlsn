@@ -3,8 +3,11 @@ pub mod launch;
 mod local;
 pub mod loopback;
 pub mod netns;
+mod toxiproxy;
 
 use anyhow::Result;
+use std::path::Path;
+
 use harness_core::network::NetworkConfig;
 use ipnet::Ipv4Net;
 
@@ -60,13 +63,19 @@ pub enum Topology {
 
 impl Topology {
     /// Creates the requested topology.
-    pub fn new(kind: TopologyKind, subnet: Ipv4Net, proxy_backend: ProxyBackend) -> Result<Self> {
+    pub fn new(
+        kind: TopologyKind,
+        subnet: Ipv4Net,
+        proxy_backend: ProxyBackend,
+        toxiproxy_server: &Path,
+    ) -> Result<Self> {
         match kind.resolve() {
             TopologyKind::Netns => Ok(Self::Netns(Box::new(NetnsTopology::new(
                 NetworkConfig::new(subnet),
             )?))),
             TopologyKind::Loopback => Ok(Self::Loopback(LoopbackTopology::with_backend(
                 proxy_backend,
+                toxiproxy_server,
             )?)),
             TopologyKind::Auto => unreachable!("auto must resolve before constructing topology"),
         }
@@ -205,8 +214,13 @@ mod tests {
 
     #[test]
     fn loopback_topology_has_no_namespaces_and_no_setup() {
-        let mut topology =
-            Topology::new(TopologyKind::Loopback, subnet(), ProxyBackend::Forwarder).unwrap();
+        let mut topology = Topology::new(
+            TopologyKind::Loopback,
+            subnet(),
+            ProxyBackend::Forwarder,
+            Path::new("toxiproxy-server"),
+        )
+        .unwrap();
         assert_eq!(topology.name(), "loopback");
         assert!(!topology.supports_traffic_shaping());
         assert!(!topology.supports_persistent_shaping());
@@ -219,8 +233,13 @@ mod tests {
 
     #[tokio::test]
     async fn netns_topology_keeps_namespace_contexts_and_shaping() {
-        let topology =
-            Topology::new(TopologyKind::Netns, subnet(), ProxyBackend::Forwarder).unwrap();
+        let topology = Topology::new(
+            TopologyKind::Netns,
+            subnet(),
+            ProxyBackend::Forwarder,
+            Path::new("toxiproxy-server"),
+        )
+        .unwrap();
         assert_eq!(topology.name(), "netns");
         assert!(topology.supports_traffic_shaping());
         assert!(topology.supports_persistent_shaping());
@@ -242,8 +261,13 @@ mod tests {
 
     #[tokio::test]
     async fn loopback_topology_preflights_starts_and_stops_local_forwarders() {
-        let mut topology =
-            Topology::new(TopologyKind::Loopback, subnet(), ProxyBackend::Forwarder).unwrap();
+        let mut topology = Topology::new(
+            TopologyKind::Loopback,
+            subnet(),
+            ProxyBackend::Forwarder,
+            Path::new("toxiproxy-server"),
+        )
+        .unwrap();
         topology.preflight().await.unwrap();
         topology.start().await.unwrap();
         topology.start().await.unwrap();
@@ -254,8 +278,13 @@ mod tests {
 
     #[test]
     fn netns_endpoints_keep_bind_and_connect_equal() {
-        let topology =
-            Topology::new(TopologyKind::Netns, subnet(), ProxyBackend::Forwarder).unwrap();
+        let topology = Topology::new(
+            TopologyKind::Netns,
+            subnet(),
+            ProxyBackend::Forwarder,
+            Path::new("toxiproxy-server"),
+        )
+        .unwrap();
         let config = topology.config();
         for endpoint in [
             config.wasm,

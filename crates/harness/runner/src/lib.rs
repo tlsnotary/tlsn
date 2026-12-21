@@ -181,12 +181,18 @@ impl Runner {
             subnet,
             topology: topology_kind,
             proxy_backend,
+            toxiproxy_server,
             headed,
             ..
         } = cli;
         let current_path = std::env::current_exe().unwrap();
         let fixture_path = current_path.parent().unwrap().join("server-fixture");
-        let topology = Topology::new(*topology_kind, *subnet, *proxy_backend)?;
+        let topology = Topology::new(
+            *topology_kind,
+            *subnet,
+            *proxy_backend,
+            toxiproxy_server.as_path(),
+        )?;
         let network_config = topology.config().clone();
 
         // Collect display env vars once if headed mode is enabled

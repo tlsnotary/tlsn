@@ -28,6 +28,9 @@ pub struct Cli {
     /// Proxy backend used for shaped links in local topologies.
     #[arg(long, default_value = "forwarder", env = "HARNESS_PROXY_BACKEND")]
     pub proxy_backend: ProxyBackend,
+    /// Path or name of the toxiproxy-server binary used by the toxiproxy backend.
+    #[arg(long, default_value = "toxiproxy-server", env = "TOXIPROXY_SERVER")]
+    pub toxiproxy_server: PathBuf,
     /// Run browser in headed mode (visible window) for debugging.
     /// Works with both X11 and Wayland.
     #[arg(long)]
@@ -148,6 +151,22 @@ mod tests {
         ])
         .unwrap();
         assert_eq!(cli.proxy_backend, ProxyBackend::Forwarder);
+        assert_eq!(cli.toxiproxy_server, PathBuf::from("toxiproxy-server"));
+
+        let cli = Cli::try_parse_from([
+            "tlsn-harness-runner",
+            "--proxy-backend",
+            "toxiproxy",
+            "--toxiproxy-server",
+            "/opt/toxiproxy/toxiproxy-server",
+            "info",
+        ])
+        .unwrap();
+        assert_eq!(cli.proxy_backend, ProxyBackend::Toxiproxy);
+        assert_eq!(
+            cli.toxiproxy_server,
+            PathBuf::from("/opt/toxiproxy/toxiproxy-server")
+        );
     }
 
     #[test]

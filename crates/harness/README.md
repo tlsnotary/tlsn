@@ -36,13 +36,16 @@ The harness supports two topologies, selected with `--topology` (or the
 - `loopback` (default on other platforms): runs everything on `127.0.0.1` with
   dynamically allocated ports and requires no setup or root privileges.
 
-  Protocol and app links use in-process TCP forwarders with distinct bind and
-  connect addresses. Traffic shaping is not yet implemented for the loopback
-  topology: tests run unshaped with a warning, and benchmarks that require
-  shaping are rejected.
+  Protocol and app links use pluggable link proxies with distinct bind and
+  connect addresses. By default they use in-process TCP forwarders without
+  traffic shaping: tests run unshaped with a warning, and benchmarks that
+  require shaping are rejected.
 
-For local topologies, `--proxy-backend` selects the link proxy backend
-(currently `forwarder`).
+For local topologies, `--proxy-backend` selects the link proxy backend:
+`forwarder` (default, unshaped in-process forwarding) or `toxiproxy`
+(runner-managed `toxiproxy-server` process with traffic shaping). For
+`toxiproxy`, the server binary is selected with `--toxiproxy-server` or
+`TOXIPROXY_SERVER` (default `toxiproxy-server` on `PATH`).
 
 Before running tests or benchmarks with the netns topology, first set up the
 network.
