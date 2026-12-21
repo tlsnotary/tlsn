@@ -23,23 +23,49 @@ on:
         options:
           - quick
           - precise
+      pr_number:
+        description: 'Optional PR number to post/update the regression report on'
+        required: false
+        default: ''
+        type: string
+      bench_type:
+        description: 'Optional standalone Docker benchmark (skips comparison when set)'
+        required: false
+        default: 'none'
+        type: choice
+        options:
+          - none
+          - native
+          - browser
+  pull_request:
+    types: [opened, synchronize, reopened]
+
+permissions:
+  contents: read
+  pull-requests: write
+
+env:
+  COMMIT1: ${{ github.event.inputs.commit1 || github.event.pull_request.base.sha || github.sha }}
+  COMMIT2: ${{ github.event.inputs.commit2 || github.event.pull_request.head.sha || github.sha }}
+  BENCH_MODE: ${{ github.event.inputs.mode || 'quick' }}
+  PR_NUMBER: ${{ github.event.inputs.pr_number || github.event.pull_request.number || '' }}
 
 jobs:
-  compare:
-    runs-on: [self-hosted-ghr, size-l-x64]
+  benchmark:
+    name: Benchmark ${{ matrix.target }} TLS ${{ matrix.tls }} (same runner A/B)
+    if: github.event_name == 'pull_request' || github.event.inputs.bench_type == 'none' || github.event.inputs.bench_type == ''
+    runs-on: ubuntu-latest
     timeout-minutes: 300
-
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [native, wasm]
+        tls: ['1.2', '1.3']
     steps:
-      # Setup phase - install all dependencies once
       - name: Install build dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y wget gnupg clang build-essential iproute2 iptables
-          # Install Google Chrome (deb package, not snap)
-          wget -q -O - https://dl.google.com/linux/linux_signing_key.pub | sudo apt-key add -
-          sudo sh -c 'echo "deb [arch=amd64] http://dl.google.com/linux/chrome/deb/ stable main" >> /etc/apt/sources.list.d/google-chrome.list'
-          sudo apt-get update
-          sudo apt-get install -y google-chrome-stable
+          sudo apt-get install -y clang build-essential iproute2 iptables unzip
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
@@ -47,13 +73,24 @@ jobs:
           toolchain: stable
 
       - name: Install Rust nightly
+        if: matrix.target == 'wasm'
         uses: dtolnay/rust-toolchain@stable
         with:
           toolchain: nightly
           targets: wasm32-unknown-unknown
           components: rust-src
 
-      # Checkout default branch to make bench-commit.sh available
+      - name: Install Chrome
+        if: matrix.target == 'wasm'
+        uses: browser-actions/setup-chrome@v2
+        with:
+          chrome-version: stable
+          install-dependencies: true
+
+      - name: Install wasm-pack
+        if: matrix.target == 'wasm'
+        run: cargo install wasm-pack
+
       - name: Checkout scripts
         uses: actions/checkout@v6
         with:
@@ -62,55 +99,140 @@ jobs:
       - name: Create results directory
         run: mkdir -p /tmp/benchmark-results
 
-      # ===================================================================
-      # COMMIT 1: Build and run all benchmarks
-      # ===================================================================
-
-      - name: Checkout tlsn at ${{ github.event.inputs.commit1 }}
+      - name: Checkout commit1
         uses: actions/checkout@v6
         with:
-          ref: ${{ github.event.inputs.commit1 }}
-          path: tlsn-commit1
+          ref: ${{ env.COMMIT1 }}
+          path: tlsn-commit
 
-      - name: Benchmark ${{ github.event.inputs.commit1 }}
-        working-directory: tlsn-commit1/crates/harness
-        run: ${{ github.workspace }}/_scripts/.github/workflows/bench-commit.sh commit1 ${{ github.event.inputs.mode }}
+      - name: Build commit1
+        working-directory: tlsn-commit/crates/harness
+        env:
+          BENCH_BUILD_ONLY: '1'
+        run: >-
+          ${{ github.workspace }}/_scripts/.github/workflows/bench-commit.sh
+          commit1 ${{ env.BENCH_MODE }}
+          ${{ matrix.target == 'native' && 'native' || 'browser' }}
+          ${{ matrix.tls }}
 
-      - name: Cleanup commit1
-
+      - name: Save commit1 build artifacts
         run: |
-          cd tlsn-commit1/crates/harness && sudo ./bin/runner clean || true
+          ART=/tmp/ab-artifacts/commit1
+          mkdir -p "$ART"
+          cp -a tlsn-commit/crates/harness/bin "$ART/bin"
+          if [ "${{ matrix.target }}" = "wasm" ]; then
+            mkdir -p "$ART/static"
+            cp -a tlsn-commit/crates/harness/static/generated "$ART/static/generated"
+          fi
 
-      # ===================================================================
-      # COMMIT 2: Build and run all benchmarks
-      # ===================================================================
-
-      - name: Checkout tlsn at ${{ github.event.inputs.commit2 }}
-        uses: actions/checkout@v6
-        with:
-          ref: ${{ github.event.inputs.commit2 }}
-          path: tlsn-commit2
-
-      - name: Benchmark ${{ github.event.inputs.commit2 }}
-        working-directory: tlsn-commit2/crates/harness
-        run: ${{ github.workspace }}/_scripts/.github/workflows/bench-commit.sh commit2 ${{ github.event.inputs.mode }}
-
-      - name: Cleanup commit2
-
+      - name: Switch to commit2 (reuse build cache)
+        working-directory: tlsn-commit
         run: |
-          cd tlsn-commit2/crates/harness && sudo ./bin/runner clean || true
+          if [ "${{ github.event_name }}" = "pull_request" ]; then
+            git fetch --no-tags --depth=1 origin \
+              "+refs/pull/${{ github.event.pull_request.number }}/head:refs/remotes/origin/pr-head"
+            git checkout --force --detach refs/remotes/origin/pr-head
+          else
+            git fetch --no-tags --depth=1 origin "$COMMIT2"
+            git checkout --force --detach FETCH_HEAD
+          fi
+          git rev-parse HEAD
 
-      # ===================================================================
-      # UPLOAD RESULTS & ANALYSIS
-      # ===================================================================
+      - name: Build commit2
+        working-directory: tlsn-commit/crates/harness
+        env:
+          BENCH_BUILD_ONLY: '1'
+        run: >-
+          ${{ github.workspace }}/_scripts/.github/workflows/bench-commit.sh
+          commit2 ${{ env.BENCH_MODE }}
+          ${{ matrix.target == 'native' && 'native' || 'browser' }}
+          ${{ matrix.tls }}
 
-      - name: Upload benchmark results
+      - name: Save commit2 build artifacts
+        run: |
+          ART=/tmp/ab-artifacts/commit2
+          mkdir -p "$ART"
+          cp -a tlsn-commit/crates/harness/bin "$ART/bin"
+          if [ "${{ matrix.target }}" = "wasm" ]; then
+            mkdir -p "$ART/static"
+            cp -a tlsn-commit/crates/harness/static/generated "$ART/static/generated"
+          fi
+
+      - name: Checkout commit1 for benchmark run
+        working-directory: tlsn-commit
+        run: git checkout --force --detach "$COMMIT1"
+
+      - name: Restore commit1 build artifacts
+        run: |
+          rm -rf tlsn-commit/crates/harness/bin tlsn-commit/crates/harness/static/generated
+          cp -a /tmp/ab-artifacts/commit1/bin tlsn-commit/crates/harness/bin
+          if [ "${{ matrix.target }}" = "wasm" ]; then
+            cp -a /tmp/ab-artifacts/commit1/static/generated tlsn-commit/crates/harness/static/generated
+          fi
+
+      - name: Benchmark commit1
+        working-directory: tlsn-commit/crates/harness
+        env:
+          BENCH_SKIP_BUILD: '1'
+        run: >-
+          ${{ github.workspace }}/_scripts/.github/workflows/bench-commit.sh
+          commit1 ${{ env.BENCH_MODE }}
+          ${{ matrix.target == 'native' && 'native' || 'browser' }}
+          ${{ matrix.tls }}
+
+      - name: Cleanup after commit1
+        run: |
+          cd tlsn-commit/crates/harness && sudo ./bin/runner clean || true
+
+      - name: Checkout commit2 for benchmark run
+        working-directory: tlsn-commit
+        run: git checkout --force --detach "$COMMIT2"
+
+      - name: Restore commit2 build artifacts
+        run: |
+          rm -rf tlsn-commit/crates/harness/bin tlsn-commit/crates/harness/static/generated
+          cp -a /tmp/ab-artifacts/commit2/bin tlsn-commit/crates/harness/bin
+          if [ "${{ matrix.target }}" = "wasm" ]; then
+            cp -a /tmp/ab-artifacts/commit2/static/generated tlsn-commit/crates/harness/static/generated
+          fi
+
+      - name: Benchmark commit2
+        working-directory: tlsn-commit/crates/harness
+        env:
+          BENCH_SKIP_BUILD: '1'
+        run: >-
+          ${{ github.workspace }}/_scripts/.github/workflows/bench-commit.sh
+          commit2 ${{ env.BENCH_MODE }}
+          ${{ matrix.target == 'native' && 'native' || 'browser' }}
+          ${{ matrix.tls }}
+
+      - name: Cleanup after commit2
+        run: |
+          cd tlsn-commit/crates/harness && sudo ./bin/runner clean || true
+
+      - name: Upload results
         uses: actions/upload-artifact@v7
         with:
-          name: benchmark-results
+          name: benchmark-${{ matrix.target }}-tls${{ matrix.tls }}
           path: /tmp/benchmark-results/
 
-      # Analyze results
+  analyze:
+    name: Analyze results
+    if: github.event_name == 'pull_request' || github.event.inputs.bench_type == 'none' || github.event.inputs.bench_type == ''
+    needs: [benchmark]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout scripts
+        uses: actions/checkout@v6
+        with:
+          path: _scripts
+
+      - name: Download benchmark artifacts
+        uses: actions/download-artifact@v7
+        with:
+          pattern: benchmark-*
+          path: /tmp/benchmark-results/artifacts
+
       - name: Setup Python
         uses: actions/setup-python@v6
         with:
@@ -122,20 +244,69 @@ jobs:
       - name: Analyze benchmarks
         run: |
           CONFIGS="bench"
-          if [ "${{ github.event.inputs.mode }}" = "precise" ]; then
-            CONFIGS="bench bench_bandwidth_sweep bench_latency_sweep bench_download_sweep"
+          if [ "${{ env.BENCH_MODE }}" = "precise" ]; then
+            CONFIGS="bench,bench_bandwidth_sweep,bench_latency_sweep,bench_download_sweep"
           fi
-          FAILED=0
-          for target in native browser; do
-            echo "## ${target^} Benchmark Analysis" >> $GITHUB_STEP_SUMMARY
-            for config in $CONFIGS; do
-              echo "### ${config}" >> $GITHUB_STEP_SUMMARY
-              python3 ${{ github.workspace }}/_scripts/.github/workflows/regression-analyze.py \
-                /tmp/benchmark-results/commit1-${target}-${config}.csv \
-                /tmp/benchmark-results/commit2-${target}-${config}.csv \
-                --commit1 "${{ github.event.inputs.commit1 }} (${target}/${config})" \
-                --commit2 "${{ github.event.inputs.commit2 }} (${target}/${config})" || FAILED=1
-            done
-            echo "---" >> $GITHUB_STEP_SUMMARY
-          done
-          exit $FAILED
+          REPORT=/tmp/benchmark-results/perf-report.md
+          python3 ${{ github.workspace }}/_scripts/.github/workflows/regression-analyze.py \
+            --artifacts-dir /tmp/benchmark-results/artifacts \
+            --configs "$CONFIGS" \
+            --commit1 "${{ env.COMMIT1 }}" \
+            --commit2 "${{ env.COMMIT2 }}" \
+            --report "$REPORT"
+
+      - name: Upload performance report
+        uses: actions/upload-artifact@v7
+        with:
+          name: performance-report
+          path: /tmp/benchmark-results/perf-report.md
+
+      - name: Post report to PR
+        if: env.PR_NUMBER != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          REPORT=/tmp/benchmark-results/perf-report.md
+          BODY=$(cat "$REPORT")
+          COMMENT_ID=$(gh api "repos/${{ github.repository }}/issues/${PR_NUMBER}/comments" \
+            --paginate \
+            --jq '.[] | select(.body | contains("<!-- perf-sanity-report -->")) | .id' \
+            | tail -n1)
+          if [ -n "$COMMENT_ID" ]; then
+            gh api -X PATCH "repos/${{ github.repository }}/issues/comments/${COMMENT_ID}" \
+              -f body="$BODY"
+          else
+            gh api -X POST "repos/${{ github.repository }}/issues/${PR_NUMBER}/comments" \
+              -f body="$BODY"
+          fi
+
+  benchmark-standalone:
+    name: Standalone benchmark (${{ github.event.inputs.bench_type }})
+    if: github.event_name == 'workflow_dispatch' && github.event.inputs.bench_type != 'none' && github.event.inputs.bench_type != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 300
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v6
+
+      - name: Build Docker Image
+        run: |
+          docker build -t tlsn-bench . -f ./crates/harness/harness.Dockerfile
+
+      - name: Run Benchmarks
+        run: |
+          docker run --privileged -v ./crates/harness/:/benches tlsn-bench bash -c "runner setup; runner --target ${{ github.event.inputs.bench_type }} bench"
+
+      - name: Plot Benchmarks
+        run: |
+          docker run -v ./crates/harness/:/benches tlsn-bench bash -c "tlsn-harness-plot /benches/bench.toml /benches/metrics.csv --min-max-band --prover-kind ${{ github.event.inputs.bench_type }}"
+
+      - name: Upload graphs
+        uses: actions/upload-artifact@v7
+        with:
+          name: benchmark_graphs
+          path: |
+            ./crates/harness/metrics.csv
+            ./crates/harness/bench.toml
+            ./crates/harness/runtime_vs_latency.html
+            ./crates/harness/runtime_vs_bandwidth.html

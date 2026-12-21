@@ -2,18 +2,23 @@
 #
 # Build and benchmark a single commit checkout.
 #
-# Usage: bench-commit.sh <label> <mode>
+# Usage: bench-commit.sh <label> <mode> [target] [tls_version]
 #
-#   label   identifier used for output filenames (e.g. commit1, commit2)
-#   mode    "quick" (3 samples, bench.toml only) or "precise" (5 samples + sweeps)
+#   label        identifier used for output filenames (e.g. commit1, commit2)
+#   mode         "quick" (3 samples, bench.toml only) or "precise" (5 samples + sweeps)
+#   target       "native" (default) or "browser"
+#   tls_version  "1.2" (default) or "1.3"
 #
+# Runs both MPC and proxy protocol modes in one job so the harness is built once.
 # Must be run from the harness directory (e.g. tlsn-commit1/crates/harness).
-# Outputs CSV files to /tmp/benchmark-results/<label>-<target>-<config>.csv
+# Outputs CSV files to /tmp/benchmark-results/<label>-<target>-<protocol_mode>-tls<tls_version>-<config>.csv
 
 set -euo pipefail
 
 LABEL="$1"
 MODE="$2"
+TARGET="${3:-native}"
+TLS_VERSION="${4:-1.2}"
 
 RESULTS_DIR="/tmp/benchmark-results"
 mkdir -p "$RESULTS_DIR"
@@ -25,9 +30,20 @@ else
 fi
 
 # --- Build ------------------------------------------------------
-echo "=== Building harness ==="
-chmod +x build.sh
-./build.sh
+if [[ "${BENCH_SKIP_BUILD:-0}" != "1" ]]; then
+  echo "=== Building harness ==="
+  chmod +x build.sh
+  if [[ "$TARGET" == "browser" ]]; then
+    ./build.sh
+  else
+    SKIP_WASM=1 ./build.sh
+  fi
+fi
+
+if [[ "${BENCH_BUILD_ONLY:-0}" == "1" ]]; then
+  echo "=== Build complete (skipping benchmark run) ==="
+  exit 0
+fi
 
 # --- Setup network ----------------------------------------------
 echo "=== Setting up network ==="
@@ -45,8 +61,8 @@ run_bench() {
   fi
 
   # shellcheck disable=SC2086
-  ./bin/runner $target_flag bench --config "$config" $samples_args
-  cp metrics.csv "${RESULTS_DIR}/${LABEL}-${target}-${config%.toml}.csv"
+  ./bin/runner $target_flag bench --config "$config" $samples_args --mode "$PROTOCOL_MODE" --tls-version "$TLS_VERSION"
+  cp metrics.csv "${RESULTS_DIR}/${LABEL}-${target}-${PROTOCOL_MODE}-tls${TLS_VERSION}-${config%.toml}.csv"
 
   # Browser teardown (non-fatal). The harness's own shutdown is
   # best-effort (5s cap, and it only reaps the `sudo` wrapper, not Chrome), so
@@ -76,14 +92,14 @@ run_bench() {
   fi
 }
 
-for target in native browser; do
-  echo "=== Running ${target} benchmarks ==="
-  run_bench "$target" bench.toml "$SAMPLES_ARGS"
+for PROTOCOL_MODE in mpc proxy; do
+  echo "=== Running ${TARGET} ${PROTOCOL_MODE} TLS ${TLS_VERSION} benchmarks ==="
+  run_bench "$TARGET" bench.toml "$SAMPLES_ARGS"
 
   if [[ "$MODE" == "precise" ]]; then
     for config in bench_bandwidth_sweep.toml bench_latency_sweep.toml bench_download_sweep.toml; do
-      echo "=== Running ${target} ${config} ==="
-      run_bench "$target" "$config" "--samples 5 --samples-override"
+      echo "=== Running ${TARGET} ${PROTOCOL_MODE} TLS ${TLS_VERSION} ${config} ==="
+      run_bench "$TARGET" "$config" "--samples 5 --samples-override"
     done
   fi
 done
