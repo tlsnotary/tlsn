@@ -7,6 +7,6 @@
         "test": "node smoke.mjs"
     },
     "devDependencies": {
-        "puppeteer-core": "^24.0.0"
+        "puppeteer-core": "^26.3.0"
     }
 }
