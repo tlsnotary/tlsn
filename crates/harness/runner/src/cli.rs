@@ -3,9 +3,12 @@ use std::path::PathBuf;
 use clap::{Parser, Subcommand, ValueEnum};
 use ipnet::Ipv4Net;
 
-use harness_core::bench::{BenchMode, TlsVersion};
+use harness_core::bench::{BenchMode, NetworkSetting, TlsVersion};
 
-use crate::Target;
+use crate::{
+    Target,
+    topology::{ProxyBackend, TopologyKind},
+};
 
 #[derive(Parser)]
 #[command(version, about, name = "tlsn-harness-runner", long_about = None)]
@@ -18,10 +21,47 @@ pub struct Cli {
     /// Subnet to assign harness network interfaces.
     #[arg(long, default_value = "10.250.0.0/24", env = "SUBNET")]
     pub subnet: Ipv4Net,
+    /// Network topology to use. `auto` selects netns on Linux and loopback on
+    /// other platforms.
+    #[arg(long, default_value = "auto", env = "HARNESS_TOPOLOGY")]
+    pub topology: TopologyKind,
+    /// Proxy backend used for shaped links in local topologies.
+    #[arg(long, default_value = "forwarder", env = "HARNESS_PROXY_BACKEND")]
+    pub proxy_backend: ProxyBackend,
+    /// Path or name of the toxiproxy-server binary used by the toxiproxy backend.
+    #[arg(long, default_value = "toxiproxy-server", env = "TOXIPROXY_SERVER")]
+    pub toxiproxy_server: PathBuf,
     /// Run browser in headed mode (visible window) for debugging.
     /// Works with both X11 and Wayland.
     #[arg(long)]
     pub headed: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
+pub enum MemoryProfileRole {
+    Prover,
+    Verifier,
+    Both,
+}
+
+impl MemoryProfileRole {
+    pub fn profiles_prover(self) -> bool {
+        matches!(self, Self::Prover | Self::Both)
+    }
+
+    pub fn profiles_verifier(self) -> bool {
+        matches!(self, Self::Verifier | Self::Both)
+    }
+}
+
+impl std::fmt::Display for MemoryProfileRole {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Prover => write!(f, "prover"),
+            Self::Verifier => write!(f, "verifier"),
+            Self::Both => write!(f, "both"),
+        }
+    }
 }
 
 #[derive(Subcommand)]
@@ -66,12 +106,29 @@ pub enum Command {
         /// when neither the configuration nor this option sets a mode.
         #[arg(long)]
         mode: Option<BenchMode>,
+        /// Override the MPC-TLS network setting (bandwidth or latency) for all
+        /// MPC benchmarks, including the setting configured in the bench file.
+        #[arg(long)]
+        mpc_network: Option<NetworkSetting>,
         /// Override deferred decryption for all benchmarks, including the
-        /// value configured in the bench file. Defaults to false when neither
+        /// value configured in the bench file. Defaults to true when neither
         /// the configuration nor this option sets it. Use `--defer-decryption`
         /// for true or `--defer-decryption false` for false.
         #[arg(long, num_args = 0..=1, default_missing_value = "true", value_name = "BOOL")]
         defer_decryption: Option<bool>,
+        /// Measure peak heap memory usage per benchmark using a separate
+        /// memory-profiled native executor, or the wasm executor for browser
+        /// targets. Each benchmark configuration runs once and warmup is
+        /// skipped. Bare `--memory-profile` profiles both sides.
+        #[arg(
+            long,
+            value_enum,
+            num_args = 0..=1,
+            require_equals = true,
+            default_missing_value = "both",
+            value_name = "ROLE"
+        )]
+        memory_profile: Option<MemoryProfileRole>,
     },
     /// serves runner utilities such as the application server fixture, WASM
     /// server and WS proxy.
@@ -110,6 +167,82 @@ mod tests {
     }
 
     #[test]
+    fn topology_defaults_to_auto_and_accepts_explicit_values() {
+        let cli = Cli::try_parse_from(["tlsn-harness-runner", "info"]).unwrap();
+        assert_eq!(cli.topology, TopologyKind::Auto);
+
+        for (arg, expected) in [
+            ("auto", TopologyKind::Auto),
+            ("netns", TopologyKind::Netns),
+            ("loopback", TopologyKind::Loopback),
+        ] {
+            let cli =
+                Cli::try_parse_from(["tlsn-harness-runner", "--topology", arg, "info"]).unwrap();
+            assert_eq!(cli.topology, expected);
+        }
+    }
+
+    #[test]
+    fn proxy_backend_defaults_to_forwarder_and_accepts_explicit_value() {
+        let cli = Cli::try_parse_from(["tlsn-harness-runner", "info"]).unwrap();
+        assert_eq!(cli.proxy_backend, ProxyBackend::Forwarder);
+
+        let cli = Cli::try_parse_from([
+            "tlsn-harness-runner",
+            "--proxy-backend",
+            "forwarder",
+            "info",
+        ])
+        .unwrap();
+        assert_eq!(cli.proxy_backend, ProxyBackend::Forwarder);
+        assert_eq!(cli.toxiproxy_server, PathBuf::from("toxiproxy-server"));
+
+        let cli = Cli::try_parse_from([
+            "tlsn-harness-runner",
+            "--proxy-backend",
+            "toxiproxy",
+            "--toxiproxy-server",
+            "/opt/toxiproxy/toxiproxy-server",
+            "info",
+        ])
+        .unwrap();
+        assert_eq!(cli.proxy_backend, ProxyBackend::Toxiproxy);
+        assert_eq!(
+            cli.toxiproxy_server,
+            PathBuf::from("/opt/toxiproxy/toxiproxy-server")
+        );
+    }
+
+    #[test]
+    fn bench_memory_profile_parses_role_and_defaults_to_both() {
+        match parse_bench(&[]) {
+            Command::Bench { memory_profile, .. } => assert_eq!(memory_profile, None),
+            _ => panic!("expected bench command"),
+        }
+        for (arg, expected) in [
+            ("--memory-profile", MemoryProfileRole::Both),
+            ("--memory-profile=both", MemoryProfileRole::Both),
+            ("--memory-profile=prover", MemoryProfileRole::Prover),
+            ("--memory-profile=verifier", MemoryProfileRole::Verifier),
+        ] {
+            match parse_bench(&[arg]) {
+                Command::Bench { memory_profile, .. } => {
+                    assert_eq!(memory_profile, Some(expected))
+                }
+                _ => panic!("expected bench command"),
+            }
+        }
+        assert!(
+            Cli::try_parse_from([
+                "tlsn-harness-runner",
+                "bench",
+                "--memory-profile=both-sides"
+            ])
+            .is_err()
+        );
+    }
+
+    #[test]
     fn bench_tls_version_defaults_to_none() {
         match parse_bench(&[]) {
             Command::Bench { tls_version, .. } => assert_eq!(tls_version, None),
@@ -143,6 +276,36 @@ mod tests {
     #[test]
     fn bench_rejects_invalid_mode() {
         assert!(Cli::try_parse_from(["tlsn-harness-runner", "bench", "--mode", "direct"]).is_err());
+    }
+
+    #[test]
+    fn bench_mpc_network_defaults_to_none() {
+        match parse_bench(&[]) {
+            Command::Bench { mpc_network, .. } => assert_eq!(mpc_network, None),
+            _ => panic!("expected bench command"),
+        }
+    }
+
+    #[test]
+    fn bench_parses_mpc_network_override() {
+        for (arg, expected) in [
+            ("bandwidth", NetworkSetting::Bandwidth),
+            ("Bandwidth", NetworkSetting::Bandwidth),
+            ("latency", NetworkSetting::Latency),
+            ("Latency", NetworkSetting::Latency),
+        ] {
+            match parse_bench(&["--mpc-network", arg]) {
+                Command::Bench { mpc_network, .. } => assert_eq!(mpc_network, Some(expected)),
+                _ => panic!("expected bench command"),
+            }
+        }
+    }
+
+    #[test]
+    fn bench_rejects_invalid_mpc_network() {
+        assert!(
+            Cli::try_parse_from(["tlsn-harness-runner", "bench", "--mpc-network", "low"]).is_err()
+        );
     }
 
     #[test]

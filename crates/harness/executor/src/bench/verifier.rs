@@ -1,6 +1,6 @@
 use anyhow::Result;
 
-use harness_core::bench::Bench;
+use harness_core::bench::{Bench, VerifierMetrics};
 use tlsn::{
     Session,
     config::verifier::VerifierConfig,
@@ -11,8 +11,17 @@ use tlsn_server_fixture_certs::CA_CERT_DER;
 
 use crate::{IoProvider, spawn};
 
-pub async fn bench_verifier(provider: &IoProvider, _config: &Bench) -> Result<()> {
+pub async fn bench_verifier(
+    provider: &IoProvider,
+    _config: &Bench,
+    memory_profiling: bool,
+) -> Result<VerifierMetrics> {
     let io = provider.provide_proto_io().await?;
+
+    if memory_profiling {
+        crate::memory::reset();
+    }
+
     let mut session = Session::new(io);
 
     let verifier = session.new_verifier(
@@ -39,5 +48,7 @@ pub async fn bench_verifier(provider: &IoProvider, _config: &Bench) -> Result<()
     verifier.close().await?;
     handle.close();
 
-    Ok(())
+    let heap_max_bytes = memory_profiling.then(crate::memory::max_bytes);
+
+    Ok(VerifierMetrics { heap_max_bytes })
 }

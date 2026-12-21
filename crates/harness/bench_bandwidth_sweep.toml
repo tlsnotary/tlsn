@@ -15,6 +15,7 @@
 
 [[group]]
 name = "bandwidth_sweep"
+samples = 5
 protocol_latency = 25
 upload-size = 1024
 download-size = 2048

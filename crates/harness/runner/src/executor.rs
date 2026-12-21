@@ -24,15 +24,16 @@ use harness_core::{
 };
 use tracing::{debug, error};
 
-use crate::{Target, log::parse_rust_log, network::Namespace, rpc::Rpc};
+use crate::{Target, log::parse_rust_log, rpc::Rpc, topology::LaunchContext};
 
 pub struct Executor {
-    ns: Namespace,
+    launch: LaunchContext,
     config: ExecutorConfig,
     target: Target,
     /// Display environment variables for headed mode (X11/Wayland).
     /// Empty means headless mode.
     display_env: Vec<String>,
+    memory_profile: bool,
     state: State,
 }
 
@@ -55,16 +56,18 @@ impl State {
 
 impl Executor {
     pub fn new(
-        ns: Namespace,
+        launch: LaunchContext,
         config: ExecutorConfig,
         target: Target,
         display_env: Vec<String>,
+        memory_profile: bool,
     ) -> Self {
         Self {
-            ns,
+            launch,
             config,
             target,
             display_env,
+            memory_profile,
             state: State::Init,
         }
     }
@@ -73,31 +76,40 @@ impl Executor {
         match self.target {
             Target::Native => {
                 let current_path = std::env::current_exe().unwrap();
-                let executor_path = current_path.parent().unwrap().join("executor-native");
+                let executor_bin = if self.memory_profile {
+                    "executor-native-memory"
+                } else {
+                    "executor-native"
+                };
+                let executor_path = current_path.parent().unwrap().join(executor_bin);
+                if !executor_path.exists() {
+                    return Err(anyhow!(
+                        "executor binary not found at {}; run crates/harness/build.sh or build \
+                         the harness executables",
+                        executor_path.display()
+                    ));
+                }
 
                 let rpc_addr = match self.config.id() {
-                    Id::Zero => self.config.network().rpc_0,
-                    Id::One => self.config.network().rpc_1,
+                    Id::Zero => self.config.network().rpc_0.connect,
+                    Id::One => self.config.network().rpc_1.connect,
                 };
 
-                let mut args = vec![
-                    "ip".into(),
-                    "netns".into(),
-                    "exec".into(),
-                    self.ns.name().into(),
-                    "env".into(),
-                    format!("CONFIG={}", serde_json::to_string(&self.config)?),
+                let envs = [
+                    ("CONFIG".into(), serde_json::to_string(&self.config)?.into()),
+                    (
+                        "RUST_LOG".into(),
+                        std::env::var("RUST_LOG")
+                            .unwrap_or_else(|_| "info".to_string())
+                            .into(),
+                    ),
                 ];
 
-                let level = &std::env::var("RUST_LOG").unwrap_or("info".to_string());
-                args.push("env".into());
-                args.push(format!("RUST_LOG={}", level));
-
-                args.push(executor_path.to_str().expect("valid path").into());
-
-                let process = duct::cmd("sudo", args);
-
-                let process = process.unchecked().start()?;
+                let process = self
+                    .launch
+                    .command(&executor_path, &[], &envs, None)
+                    .unchecked()
+                    .start()?;
 
                 let rpc = Rpc::new_native(rpc_addr).await?;
 
@@ -112,10 +124,10 @@ impl Executor {
                     .map_err(|_| anyhow!("failed to detect chrome path"))?;
 
                 let rpc_addr = match self.config.id() {
-                    Id::Zero => self.config.network().rpc_0,
-                    Id::One => self.config.network().rpc_1,
+                    Id::Zero => self.config.network().rpc_0.connect,
+                    Id::One => self.config.network().rpc_1.connect,
                 };
-                let (wasm_addr, wasm_port) = self.config.network().wasm;
+                let (wasm_addr, wasm_port) = self.config.network().wasm.connect;
 
                 // Create a temporary directory for the browser profile.
                 let tmp = duct::cmd!("mktemp", "-d").read()?;
@@ -124,25 +136,9 @@ impl Executor {
                 let headed = !self.display_env.is_empty();
 
                 // Build command args based on headed/headless mode
-                let mut args: Vec<String> = vec![
-                    "ip".into(),
-                    "netns".into(),
-                    "exec".into(),
-                    self.ns.name().into(),
-                ];
+                let mut args: Vec<std::ffi::OsString> = Vec::new();
 
-                if headed {
-                    // For headed mode: drop back to the current user and pass
-                    // display env vars This allows the
-                    // browser to connect to X11/Wayland while in the namespace
-                    let user =
-                        std::env::var("USER").context("USER environment variable not set")?;
-                    args.extend(["sudo".into(), "-E".into(), "-u".into(), user, "env".into()]);
-                    args.extend(self.display_env.clone());
-                }
-
-                args.push(chrome_path.to_string_lossy().into());
-                args.push(format!("--remote-debugging-port={PORT_BROWSER}"));
+                args.push(format!("--remote-debugging-port={PORT_BROWSER}").into());
 
                 if headed {
                     // Headed mode: no headless, add flags to suppress first-run
@@ -159,13 +155,35 @@ impl Executor {
                     ]);
                 }
 
+                let allowed_ip = self.config.network().host;
                 args.extend([
                     "--no-sandbox".into(),
-                    format!("--user-data-dir={tmp}"),
-                    "--allowed-ips=10.250.0.1".into(),
+                    format!("--user-data-dir={tmp}").into(),
+                    format!("--allowed-ips={allowed_ip}").into(),
                 ]);
 
-                let process = duct::cmd("sudo", &args);
+                let envs: Vec<_> = if headed {
+                    self.display_env
+                        .iter()
+                        .filter_map(|var| var.split_once('='))
+                        .map(|(key, value)| (key.to_string().into(), value.to_string().into()))
+                        .collect()
+                } else {
+                    Vec::new()
+                };
+
+                // Inside a netns, headed mode must drop back to the current
+                // user and pass display env vars so the browser can connect to
+                // X11/Wayland. Local mode already runs as the current user.
+                let run_as_user = if headed && !self.launch.is_local() {
+                    Some(std::env::var("USER").context("USER environment variable not set")?)
+                } else {
+                    None
+                };
+
+                let process =
+                    self.launch
+                        .command(&chrome_path, &args, &envs, run_as_user.as_deref());
 
                 let process = process.start()?;
 
@@ -266,14 +284,16 @@ impl Executor {
                         (async () => {{
                             const config = JSON.parse('{config}');
                             const loggingConfig = JSON.parse('{logging_config}');
+                            const memoryProfiling = {memory_profiling};
                             console.log("initializing executor", config, "logging:", loggingConfig);
-                            await window.executor.init(config, loggingConfig);
+                            await window.executor.init(config, loggingConfig, memoryProfiling);
                             console.log("executor initialized");
                             return;
                         }})();
                     "#,
                     config = serde_json::to_string(&self.config)?,
-                    logging_config = logging_config_js
+                    logging_config = logging_config_js,
+                    memory_profiling = self.memory_profile
                 ))
                 .await?;
 

@@ -50,3 +50,7 @@ getrandom_03 = { package = "getrandom", version = "0.3", features = [
 [[bin]]
 name = "tlsn-harness-executor-native"
 path = "src/bin/native.rs"
+
+[[bin]]
+name = "tlsn-harness-executor-native-memory"
+path = "src/bin/native_memory.rs"

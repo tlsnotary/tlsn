@@ -84,7 +84,7 @@ mod native {
     impl IoProvider {
         /// Provides a connection to the server.
         pub async fn provide_server_io(&self) -> Result<impl Io> {
-            TcpStream::connect(self.config.app)
+            TcpStream::connect(self.config.app.connect)
                 .await
                 .map(|io| io.compat())
                 .map_err(anyhow::Error::from)
@@ -96,35 +96,54 @@ mod native {
             match self.mode {
                 IoMode::Client => {
                     // It might take a bit for the peer to start up, so we retry
-                    // a few times.
+                    // a few times. A local proxy can accept the TCP connection
+                    // before its upstream peer is listening, then reset it
+                    // during the handshake, so handshake resets are retryable
+                    // too.
+                    let retry_delay = Duration::from_millis(RETRY_DELAY_MS as u64);
                     let mut retries = 0;
                     loop {
-                        match TcpStream::connect(self.config.proto_1)
-                            .await
-                            .inspect(|io| io.set_nodelay(true).unwrap())
-                            .map(|io| io.compat())
-                        {
+                        let attempt = match TcpStream::connect(self.config.proto_1.connect).await {
                             Ok(io) => {
-                                return timeout(handshake_timeout, connect_handshake(io))
+                                io.set_nodelay(true).unwrap();
+                                match timeout(handshake_timeout, connect_handshake(io.compat()))
                                     .await
-                                    .map_err(|_| {
-                                        anyhow::anyhow!("protocol connect handshake timed out")
-                                    })?;
-                            }
-                            Err(e) if e.kind() == ErrorKind::ConnectionRefused => {
-                                tokio::time::sleep(Duration::from_millis(RETRY_DELAY_MS as u64))
-                                    .await;
-                                retries += 1;
-                                if retries > MAX_RETRIES {
-                                    return Err(e.into());
+                                {
+                                    Ok(Ok(io)) => return Ok(io),
+                                    Ok(Err(err)) => Err(err),
+                                    Err(_) => {
+                                        return Err(anyhow::anyhow!(
+                                            "protocol connect handshake timed out"
+                                        ));
+                                    }
                                 }
                             }
+                            Err(e) if e.kind() == ErrorKind::ConnectionRefused => {
+                                if retries >= MAX_RETRIES {
+                                    return Err(e.into());
+                                }
+                                tokio::time::sleep(retry_delay).await;
+                                retries += 1;
+                                continue;
+                            }
                             Err(e) => return Err(e.into()),
+                        };
+
+                        match attempt {
+                            Ok(io) => return Ok(io),
+                            Err(err) if is_retryable_handshake_error(&err) => {
+                                if retries >= MAX_RETRIES {
+                                    return Err(err);
+                                }
+                                tokio::time::sleep(retry_delay).await;
+                                retries += 1;
+                            }
+                            Err(err) => return Err(err),
                         }
                     }
                 }
                 IoMode::Server => {
-                    let listener = TcpListener::bind(self.config.proto_1).await?;
+                    let listener = TcpListener::bind(self.config.proto_1.bind).await?;
                     let (io, _) = listener.accept().await?;
                     io.set_nodelay(true).unwrap();
                     timeout(handshake_timeout, connect_handshake(io.compat()))
@@ -133,6 +152,20 @@ mod native {
                 }
             }
         }
+    }
+
+    fn is_retryable_handshake_error(err: &anyhow::Error) -> bool {
+        let Some(io_err) = err.downcast_ref::<std::io::Error>() else {
+            return false;
+        };
+        matches!(
+            io_err.kind(),
+            ErrorKind::ConnectionReset
+                | ErrorKind::ConnectionAborted
+                | ErrorKind::BrokenPipe
+                | ErrorKind::UnexpectedEof
+                | ErrorKind::NotConnected
+        )
     }
 }
 
@@ -221,10 +254,10 @@ mod wasm {
         pub async fn provide_server_io(&self) -> Result<impl Io> {
             let url = format!(
                 "ws://{}:{}/tcp?addr={}%3A{}",
-                &self.config.app_proxy.0,
-                self.config.app_proxy.1,
-                &self.config.app.0,
-                self.config.app.1,
+                &self.config.app_proxy.connect.0,
+                self.config.app_proxy.connect.1,
+                &self.config.app.connect.0,
+                self.config.app.connect.1,
             );
             let (_, io) = ws_stream_wasm::WsMeta::connect(url, None).await?;
 
@@ -235,10 +268,10 @@ mod wasm {
         pub async fn provide_server_js_io(&self) -> Result<JsValue> {
             connect_js_io(format!(
                 "ws://{}:{}/tcp?addr={}%3A{}",
-                &self.config.app_proxy.0,
-                self.config.app_proxy.1,
-                &self.config.app.0,
-                self.config.app.1,
+                &self.config.app_proxy.connect.0,
+                self.config.app_proxy.connect.1,
+                &self.config.app.connect.0,
+                self.config.app.connect.1,
             ))
             .await
         }
@@ -247,10 +280,10 @@ mod wasm {
         pub async fn provide_proto_io(&self) -> Result<impl Io> {
             let url = format!(
                 "ws://{}:{}/tcp?addr={}%3A{}",
-                &self.config.proto_proxy.0,
-                self.config.proto_proxy.1,
-                &self.config.proto_1.0,
-                self.config.proto_1.1,
+                &self.config.proto_proxy.connect.0,
+                self.config.proto_proxy.connect.1,
+                &self.config.proto_1.connect.0,
+                self.config.proto_1.connect.1,
             );
             let deadline = Instant::now() + Duration::from_millis(CONNECT_TIMEOUT_MS);
 
@@ -291,10 +324,10 @@ mod wasm {
         pub async fn provide_proto_js_io(&self) -> Result<JsValue> {
             let url = format!(
                 "ws://{}:{}/tcp?addr={}%3A{}",
-                &self.config.proto_proxy.0,
-                self.config.proto_proxy.1,
-                &self.config.proto_1.0,
-                self.config.proto_1.1,
+                &self.config.proto_proxy.connect.0,
+                self.config.proto_proxy.connect.1,
+                &self.config.proto_1.connect.0,
+                self.config.proto_1.connect.1,
             );
             let deadline = Instant::now() + Duration::from_millis(CONNECT_TIMEOUT_MS);
 

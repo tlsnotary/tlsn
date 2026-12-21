@@ -4,7 +4,11 @@ use anyhow::Result;
 
 use harness_core::network::*;
 
-pub struct Network {
+use super::TopologyNode;
+use super::launch::{LaunchContext, Namespace};
+
+/// The Linux network namespace topology.
+pub struct NetnsTopology {
     config: NetworkConfig,
     ns_0: Namespace,
     ns_1: Namespace,
@@ -21,7 +25,7 @@ pub struct Network {
     veth_app_1: VethPair,
 }
 
-impl Network {
+impl NetnsTopology {
     pub fn new(config: NetworkConfig) -> Result<Self> {
         let ns_0 = Namespace::new(NS_0);
         let ns_1 = Namespace::new(NS_1);
@@ -48,15 +52,19 @@ impl Network {
         // Assign addresses.
         let prefix_len = config.subnet.prefix_len();
         bridge.set_addr(config.host, prefix_len);
-        veth_rpc_0.0.set_addr(config.rpc_0.0, prefix_len);
-        veth_rpc_1.0.set_addr(config.rpc_1.0, prefix_len);
-        veth_proto_0.0.set_addr(config.proto_0.0, prefix_len);
-        veth_proto_1.0.set_addr(config.proto_1.0, prefix_len);
+        veth_rpc_0.0.set_addr(config.rpc_0.bind.0, prefix_len);
+        veth_rpc_1.0.set_addr(config.rpc_1.bind.0, prefix_len);
+        veth_proto_0.0.set_addr(config.proto_0.bind.0, prefix_len);
+        veth_proto_1.0.set_addr(config.proto_1.bind.0, prefix_len);
         veth_proto_proxy
             .0
-            .set_addr(config.proto_proxy.0, prefix_len);
-        veth_app_proxy.0.set_addr(config.app_proxy.0, prefix_len);
-        veth_app.0.set_addr(config.app.0, prefix_len);
+            .set_addr(config.proto_proxy.bind.0, prefix_len);
+        veth_app_proxy
+            .0
+            .set_addr(config.app_proxy.bind.0, prefix_len);
+        veth_app.0.set_addr(config.app.bind.0, prefix_len);
+        veth_app_0.0.set_addr(config.app_0, prefix_len);
+        veth_app_1.0.set_addr(config.app_1, prefix_len);
 
         Ok(Self {
             config,
@@ -81,6 +89,9 @@ impl Network {
         self.ns_0.create()?;
         self.ns_1.create()?;
         self.ns_app.create()?;
+        set_no_arp_flux(&self.ns_0)?;
+        set_no_arp_flux(&self.ns_1)?;
+        set_no_arp_flux(&self.ns_app)?;
         self.bridge.create()?;
         self.veth_rpc_0.create()?;
         self.veth_rpc_1.create()?;
@@ -135,7 +146,7 @@ impl Network {
             "ip",
             "netns",
             "exec",
-            &self.ns_0.name,
+            &self.ns_0.name(),
             "ip",
             "link",
             "set",
@@ -147,74 +158,69 @@ impl Network {
         ip_route(&self.ns_0, "default", &self.veth_rpc_0.0.name)?;
         ip_route(&self.ns_1, "default", &self.veth_rpc_1.0.name)?;
         ip_route(&self.ns_app, "default", &self.veth_app.0.name)?;
-        ip_route(&self.ns_0, self.config.proto_1.0, &self.veth_proto_0.0.name)?;
-        ip_route(&self.ns_1, self.config.proto_0.0, &self.veth_proto_1.0.name)?;
-        ip_route(&self.ns_0, self.config.app.0, &self.veth_app_0.0.name)?;
-        ip_route(&self.ns_1, self.config.app.0, &self.veth_app_1.0.name)?;
         ip_route(
             &self.ns_0,
-            self.config.proto_proxy.0,
+            self.config.proto_1.connect.0,
             &self.veth_proto_0.0.name,
         )?;
         ip_route(
             &self.ns_1,
-            self.config.proto_proxy.0,
+            self.config.proto_0.connect.0,
             &self.veth_proto_1.0.name,
         )?;
-        ip_route(&self.ns_0, self.config.app_proxy.0, &self.veth_app_0.0.name)?;
-        ip_route(&self.ns_1, self.config.app_proxy.0, &self.veth_app_1.0.name)?;
+        ip_route(
+            &self.ns_0,
+            self.config.app.connect.0,
+            &self.veth_app_0.0.name,
+        )?;
+        ip_route(
+            &self.ns_1,
+            self.config.app.connect.0,
+            &self.veth_app_1.0.name,
+        )?;
+        ip_route(
+            &self.ns_0,
+            self.config.proto_proxy.connect.0,
+            &self.veth_proto_0.0.name,
+        )?;
+        ip_route(
+            &self.ns_1,
+            self.config.proto_proxy.connect.0,
+            &self.veth_proto_1.0.name,
+        )?;
+        ip_route(
+            &self.ns_0,
+            self.config.app_proxy.connect.0,
+            &self.veth_app_0.0.name,
+        )?;
+        ip_route(
+            &self.ns_1,
+            self.config.app_proxy.connect.0,
+            &self.veth_app_1.0.name,
+        )?;
 
         ip_forward(
             &self.ns_0,
-            (self.config.rpc_0.0, PORT_BROWSER),
+            (self.config.rpc_0.connect.0, PORT_BROWSER),
             ("127.0.0.1", PORT_BROWSER),
         )?;
 
         Ok(())
     }
 
-    /// Returns namespace 0.
-    pub fn ns_0(&self) -> &Namespace {
-        &self.ns_0
+    /// Returns the network configuration.
+    pub fn config(&self) -> &NetworkConfig {
+        &self.config
     }
 
-    /// Returns namespace 1.
-    pub fn ns_1(&self) -> &Namespace {
-        &self.ns_1
-    }
-
-    /// Returns namespace app.
-    pub fn ns_app(&self) -> &Namespace {
-        &self.ns_app
-    }
-
-    pub fn print_network(&self) {
-        println!("host: {}", self.config.host);
-        println!(
-            "protocol proxy: {}:{}",
-            self.config.proto_proxy.0, self.config.proto_proxy.1
-        );
-        println!(
-            "app proxy: {}:{}",
-            self.config.app_proxy.0, self.config.app_proxy.1
-        );
-        println!(
-            "executor 0 rpc: {}:{}",
-            self.config.rpc_0.0, self.config.rpc_0.1
-        );
-        println!(
-            "executor 1 rpc: {}:{}",
-            self.config.rpc_1.0, self.config.rpc_1.1
-        );
-        println!(
-            "protocol 0: {}:{}",
-            self.config.proto_0.0, self.config.proto_0.1
-        );
-        println!(
-            "protocol 1: {}:{}",
-            self.config.proto_1.0, self.config.proto_1.1
-        );
-        println!("app: {}:{}", self.config.app.0, self.config.app.1);
+    /// Returns the launch context for a logical node.
+    pub fn launch_context(&self, node: TopologyNode) -> LaunchContext {
+        let namespace = match node {
+            TopologyNode::Prover => &self.ns_0,
+            TopologyNode::Verifier => &self.ns_1,
+            TopologyNode::App => &self.ns_app,
+        };
+        LaunchContext::netns(namespace)
     }
 
     /// Sets the configuration of the protocol interfaces.
@@ -273,68 +279,6 @@ macro_rules! ns_cmd {
             duct::cmd!("sudo", $cmd, $($args),*)
         }
     };
-}
-
-#[derive(Debug, Clone)]
-pub struct Namespace {
-    name: String,
-}
-
-impl Namespace {
-    /// Creates a new namespace.
-    pub fn new(name: &str) -> Self {
-        Self {
-            name: name.to_string(),
-        }
-    }
-
-    /// Returns the name of the namespace.
-    pub fn name(&self) -> &str {
-        &self.name
-    }
-
-    /// Creates the namespace.
-    fn create(&self) -> Result<()> {
-        let output = duct::cmd!("sudo", "ip", "netns", "add", &self.name)
-            .stderr_capture()
-            .unchecked()
-            .run()?;
-
-        if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            // If the namespace already exists, delete it.
-            if stderr.contains("File exists") {
-                duct::cmd!("sudo", "ip", "netns", "delete", &self.name).run()?;
-
-                // Recreate the namespace.
-                return self.create();
-            }
-        }
-
-        Ok(())
-    }
-
-    /// Deletes the namespace.
-    fn delete(&self) -> Result<()> {
-        let output = duct::cmd!("sudo", "ip", "netns", "delete", &self.name)
-            .stderr_capture()
-            .unchecked()
-            .run()?;
-
-        if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            // Ignore error if the namespace doesn't exist.
-            if !stderr.contains("No such file or directory") {
-                return Err(anyhow::anyhow!(
-                    "Failed to delete namespace {}: {}",
-                    self.name,
-                    stderr
-                ));
-            }
-        }
-
-        Ok(())
-    }
 }
 
 struct VethPair(Veth, Veth);
@@ -499,7 +443,7 @@ impl Veth {
                 "burst",
                 format!("{burst}kbit"),
                 "latency",
-                format!("60s")
+                "60s"
                 => self.ns
             )
             .run()?;
@@ -655,6 +599,23 @@ impl Bridge {
 
         Ok(())
     }
+}
+
+fn set_no_arp_flux(ns: &Namespace) -> Result<()> {
+    duct::cmd!(
+        "sudo",
+        "ip",
+        "netns",
+        "exec",
+        ns.name(),
+        "sysctl",
+        "-w",
+        "net.ipv4.conf.all.arp_ignore=1",
+        "net.ipv4.conf.all.arp_announce=2"
+    )
+    .run()?;
+
+    Ok(())
 }
 
 fn ip_route(ns: &Namespace, dest: impl ToString, dev: &str) -> Result<()> {

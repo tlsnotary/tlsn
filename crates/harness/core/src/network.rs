@@ -23,18 +23,47 @@ pub const VETH_APP: &str = "tlsn-vethapp";
 pub const VETH_APP_0: &str = "tlsn-vethapp0";
 pub const VETH_APP_1: &str = "tlsn-vethapp1";
 
+/// A service endpoint with separate bind and connect addresses.
+///
+/// `bind` is the address owned by the service listening for connections.
+/// `connect` is the address clients and peers use to reach the service. These
+/// are identical in direct topologies, but differ when a userspace proxy sits
+/// between the client and the service.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Endpoint {
+    /// Address the owning service binds to.
+    pub bind: (Ipv4Addr, u16),
+    /// Address clients and peers connect to.
+    pub connect: (Ipv4Addr, u16),
+}
+
+impl Endpoint {
+    /// Creates an endpoint with distinct bind and connect addresses.
+    pub const fn new(bind: (Ipv4Addr, u16), connect: (Ipv4Addr, u16)) -> Self {
+        Self { bind, connect }
+    }
+
+    /// Creates an endpoint where the bind and connect addresses are equal.
+    pub const fn same(addr: (Ipv4Addr, u16)) -> Self {
+        Self {
+            bind: addr,
+            connect: addr,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct NetworkConfig {
     pub subnet: Ipv4Net,
-    pub wasm: (Ipv4Addr, u16),
+    pub wasm: Endpoint,
     pub host: Ipv4Addr,
-    pub proto_proxy: (Ipv4Addr, u16),
-    pub app_proxy: (Ipv4Addr, u16),
-    pub rpc_0: (Ipv4Addr, u16),
-    pub rpc_1: (Ipv4Addr, u16),
-    pub proto_0: (Ipv4Addr, u16),
-    pub proto_1: (Ipv4Addr, u16),
-    pub app: (Ipv4Addr, u16),
+    pub proto_proxy: Endpoint,
+    pub app_proxy: Endpoint,
+    pub rpc_0: Endpoint,
+    pub rpc_1: Endpoint,
+    pub proto_0: Endpoint,
+    pub proto_1: Endpoint,
+    pub app: Endpoint,
     pub app_0: Ipv4Addr,
     pub app_1: Ipv4Addr,
 }
@@ -45,16 +74,38 @@ impl NetworkConfig {
         Self {
             subnet,
             host: hosts.next().unwrap(),
-            wasm: (Ipv4Addr::new(127, 0, 0, 1), PORT_WASM_SERVER),
-            proto_proxy: (hosts.next().unwrap(), PORT_PROXY),
-            app_proxy: (hosts.next().unwrap(), PORT_PROXY),
-            rpc_0: (hosts.next().unwrap(), PORT_RPC),
-            rpc_1: (hosts.next().unwrap(), PORT_RPC),
-            proto_0: (hosts.next().unwrap(), PORT_PROTO),
-            proto_1: (hosts.next().unwrap(), PORT_PROTO),
-            app: (hosts.next().unwrap(), PORT_APP_SERVER),
+            wasm: Endpoint::same((Ipv4Addr::new(127, 0, 0, 1), PORT_WASM_SERVER)),
+            proto_proxy: Endpoint::same((hosts.next().unwrap(), PORT_PROXY)),
+            app_proxy: Endpoint::same((hosts.next().unwrap(), PORT_PROXY)),
+            rpc_0: Endpoint::same((hosts.next().unwrap(), PORT_RPC)),
+            rpc_1: Endpoint::same((hosts.next().unwrap(), PORT_RPC)),
+            proto_0: Endpoint::same((hosts.next().unwrap(), PORT_PROTO)),
+            proto_1: Endpoint::same((hosts.next().unwrap(), PORT_PROTO)),
+            app: Endpoint::same((hosts.next().unwrap(), PORT_APP_SERVER)),
             app_0: hosts.next().unwrap(),
             app_1: hosts.next().unwrap(),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn endpoint_same_uses_same_bind_and_connect_address() {
+        let addr = (Ipv4Addr::new(127, 0, 0, 1), 8000);
+        let endpoint = Endpoint::same(addr);
+        assert_eq!(endpoint.bind, addr);
+        assert_eq!(endpoint.connect, addr);
+    }
+
+    #[test]
+    fn endpoint_new_preserves_distinct_addresses() {
+        let bind = (Ipv4Addr::new(127, 0, 0, 1), 9000);
+        let connect = (Ipv4Addr::new(127, 0, 0, 1), 9001);
+        let endpoint = Endpoint::new(bind, connect);
+        assert_eq!(endpoint.bind, bind);
+        assert_eq!(endpoint.connect, connect);
     }
 }
