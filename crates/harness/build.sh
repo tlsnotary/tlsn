@@ -18,4 +18,6 @@ cp ../../target/release/tlsn-server-fixture bin/server-fixture
 cp ../../target/release/tlsn-harness-wasm-server bin/wasm-server
 cp ../../target/release/tlsn-harness-plot bin/tlsn-harness-plot
 
-./build.wasm.sh
+if [ "${SKIP_WASM:-0}" != "1" ]; then
+    ./build.wasm.sh
+fi
