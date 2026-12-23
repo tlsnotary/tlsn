@@ -146,6 +146,26 @@ impl JsProver {
             .map_err(|e| JsError::new(&e.to_string()))
     }
 
+    /// Prepares the hash commitments of a `Commit` and returns their openings,
+    /// so that they can be used while `reveal()` runs.
+    ///
+    /// Pass the same `Commit` to `reveal()`, which returns exactly these
+    /// openings or fails. Nothing is proven until it resolves: do not release
+    /// anything derived from the openings before that. Preparing twice is an
+    /// error.
+    pub fn prepare_commitments(&mut self, commit: Ts<Commit>) -> Result<Ts<RevealOutput>> {
+        let commit = commit.to_rust().map_err(|e| JsError::new(&e.to_string()))?;
+
+        let output = self
+            .inner
+            .prepare_commitments(&convert_commit(commit))
+            .map_err(|e| JsError::new(&e.to_string()))?;
+
+        convert_reveal_output(output)
+            .into_ts()
+            .map_err(|e| JsError::new(&e.to_string()))
+    }
+
     /// Reveals data to the verifier and finalizes the protocol.
     ///
     /// Optionally accepts a `Commit` object with ranges to hash-commit.

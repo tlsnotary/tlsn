@@ -6,7 +6,10 @@ use futures_plex::DuplexStream;
 use mpz_common::Context;
 use tlsn_core::{
     connection::ServerName,
-    transcript::{Tls12HandshakeTranscript, Tls13HandshakeTranscript, TlsTranscript, Transcript},
+    transcript::{
+        Tls12HandshakeTranscript, Tls13HandshakeTranscript, TlsTranscript, Transcript,
+        hash::{PlaintextHash, PlaintextHashSecret},
+    },
 };
 
 use crate::{
@@ -95,6 +98,8 @@ pub struct Committed {
     pub(crate) tls13_handshake_raw: Option<mpc_tls::Tls13HandshakeRaw>,
     pub(crate) tls13_handshake_secrets: Option<mpc_tls::HandshakeTrafficSecrets>,
     pub(crate) transcript: Transcript,
+    /// Openings handed out before proving, which the next proof must use.
+    pub(crate) prepared: Vec<(PlaintextHash, PlaintextHashSecret)>,
 }
 
 opaque_debug::implement!(Committed);

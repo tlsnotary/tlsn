@@ -173,10 +173,11 @@ pub struct HashOpening {
     pub blinder: Vec<u8>,
 }
 
-/// Output of `Prover.reveal()`.
+/// Output of `Prover.reveal()` and `Prover.prepare_commitments()`.
 ///
 /// Mirrors the input `Commit`: `sent[i]` opens `commit.sent[i]`, likewise for
-/// `recv`. Both arrays are empty when no commit was supplied.
+/// `recv`, except that a range repeated with the same algorithm has a single
+/// opening. Both arrays are empty when no commit was supplied.
 #[derive(Debug, Tsify, Serialize)]
 pub struct RevealOutput {
     /// Openings for `commit.sent`, in input order.

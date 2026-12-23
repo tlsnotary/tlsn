@@ -1,6 +1,9 @@
 use futures::io::{AsyncReadExt, AsyncWriteExt};
 #[cfg(not(target_arch = "wasm32"))]
-use tlsn_sdk_core::{HttpRequest, NetworkSetting, ProverConfig, Reveal, SdkProver};
+use tlsn_sdk_core::{
+    Commit, CommitRange, HashAlgorithm, HttpRequest, NetworkSetting, ProverConfig, Reveal,
+    SdkProver,
+};
 use tlsn_sdk_core::{SdkVerifier, VerifierConfig};
 use tlsn_server_fixture_certs::{CA_CERT_DER, SERVER_DOMAIN};
 
@@ -58,16 +61,29 @@ async fn prover_core(provider: &IoProvider) {
     let sent_len = transcript.sent.len();
     let recv_len = transcript.recv.len();
 
-    prover
+    let commit = Commit {
+        sent: vec![CommitRange {
+            start: 0,
+            end: sent_len,
+            algorithm: HashAlgorithm::Sha256,
+        }],
+        recv: vec![],
+    };
+    let prepared = prover.prepare_commitments(&commit).unwrap();
+
+    let output = prover
         .reveal(
             Reveal::new()
                 .sent(0..sent_len - 1)
                 .recv(2..recv_len)
                 .server_identity(true),
-            None,
+            Some(commit),
         )
         .await
         .unwrap();
+    assert_eq!(output.sent.len(), 1);
+    assert_eq!(output.sent[0].hash, prepared.sent[0].hash);
+    assert_eq!(output.sent[0].blinder, prepared.sent[0].blinder);
 
     assert!(prover.is_complete());
 
@@ -85,7 +101,7 @@ async fn prover_wasm(provider: &IoProvider) {
     use std::collections::HashMap;
     use tlsn_wasm::{
         prover::{JsProver, ProverConfig},
-        types::{HttpRequest, Method, Reveal},
+        types::{Commit, HttpRequest, Method, Reveal, RevealOutput},
     };
     use tsify::{Ts, Tsify};
     use wasm_bindgen::{JsCast, prelude::*};
@@ -154,7 +170,18 @@ async fn prover_wasm(provider: &IoProvider) {
     assert_eq!(response.status, 200);
 
     let transcript = prover.transcript().unwrap().to_rust().unwrap();
-    prover
+
+    let commit_value = serde_json::json!({
+        "sent": [{ "start": 0, "end": transcript.sent.len(), "algorithm": "SHA256" }],
+        "recv": [],
+    });
+    let commit: Ts<Commit> = Ts::new_unchecked(JsValue::from_serde(&commit_value).unwrap());
+    let openings = |output: Ts<RevealOutput>| -> serde_json::Value {
+        JsValue::from(output).into_serde().unwrap()
+    };
+    let prepared = openings(prover.prepare_commitments(commit.clone()).unwrap());
+
+    let output = prover
         .reveal(
             Reveal {
                 sent: vec![0..transcript.sent.len() - 1],
@@ -163,10 +190,12 @@ async fn prover_wasm(provider: &IoProvider) {
             }
             .into_ts()
             .unwrap(),
-            None,
+            Some(commit),
         )
         .await
         .unwrap();
+    assert_eq!(prepared["sent"].as_array().unwrap().len(), 1);
+    assert_eq!(openings(output), prepared);
     prover.finish().await.unwrap();
 
     JsFuture::from(retained_io.write(&Uint8Array::from(b"prover-finished".as_slice())))

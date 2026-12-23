@@ -4,6 +4,7 @@ use tlsn::{
     Session,
     config::{
         Curve, Curves,
+        prove::ProveConfig,
         prover::ProverConfig,
         tls_commit::{
             mpc::{MpcTlsConfig, NetworkSetting},
@@ -12,6 +13,11 @@ use tlsn::{
         verifier::VerifierConfig,
     },
     connection::{CertBinding, DnsName, ServerName, TlsVersion},
+    hash::HashAlgId,
+    transcript::{
+        Direction, TranscriptCommitConfig, TranscriptCommitment, TranscriptCommitmentKind,
+        TranscriptSecret,
+    },
     webpki::{CertificateDer, RootCertStore},
 };
 use tlsn_server_fixture::{
@@ -436,4 +442,119 @@ async fn test_proxy_version_matrix() {
         }
         assert_happy_path(&obs);
     }
+}
+
+/// Prepared commitments are the ones both parties end up with, also next to one
+/// that was not prepared, and a proof cannot leave them out.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore]
+async fn test_prepared_commitments() {
+    let config = ProxyTlsConfig::builder()
+        .server_name(DnsName::try_from(SERVER_DOMAIN).unwrap())
+        .build()
+        .unwrap();
+
+    let (prover_socket, verifier_socket) = tokio::io::duplex(2 << 23);
+    let mut session_p = Session::new(prover_socket.compat());
+    let mut session_v = Session::new(verifier_socket.compat());
+
+    let prover = session_p
+        .new_prover(ProverConfig::builder().build().unwrap())
+        .unwrap();
+    let verifier = session_v
+        .new_verifier(
+            VerifierConfig::builder()
+                .root_store(RootCertStore {
+                    roots: vec![CertificateDer(CA_CERT_DER.to_vec())],
+                })
+                .build()
+                .unwrap(),
+        )
+        .unwrap();
+
+    let (session_p_driver, session_p_handle) = session_p.split();
+    let (session_v_driver, session_v_handle) = session_v.split();
+
+    tokio::spawn(session_p_driver);
+    tokio::spawn(session_v_driver);
+
+    let (client_socket, server_socket) = tokio::io::duplex(2 << 16);
+    let server_task = tokio::spawn(bind_with_versions(server_socket.compat(), TLS12_ONLY));
+
+    let prover_fut = async {
+        let mut prover = run_prover_proxy(config, prover).await;
+        let transcript = prover.transcript().clone();
+
+        // Two commitments to one range, told apart by their algorithm only.
+        let range = 10..transcript.sent().len();
+        let commit_config = |algs: &[HashAlgId]| {
+            let mut builder = TranscriptCommitConfig::builder(&transcript);
+            for &alg in algs {
+                let kind = TranscriptCommitmentKind::Hash { alg };
+                builder
+                    .commit_with_kind(&range, Direction::Sent, kind)
+                    .unwrap();
+            }
+            builder.build().unwrap()
+        };
+        let prove_config = |algs: &[HashAlgId]| {
+            let mut builder = ProveConfig::builder(&transcript);
+            builder.transcript_commit(commit_config(algs));
+            builder.build().unwrap()
+        };
+
+        let to_prepare = commit_config(&[HashAlgId::SHA256]);
+        let prepared = prover.prepare_commitments(&to_prepare).unwrap();
+        assert!(prover.prepare_commitments(&to_prepare).is_err());
+
+        // The verifier serves a single request, which has to be the next one.
+        let without_prepared = prove_config(&[HashAlgId::BLAKE3]);
+        let err = prover.prove(&without_prepared).await.unwrap_err();
+        assert!(err.is_config());
+
+        let both = prove_config(&[HashAlgId::BLAKE3, HashAlgId::SHA256]);
+        let output = prover.prove(&both).await.unwrap();
+
+        // Proving consumed the prepared commitment and its blinder.
+        let next = prover.prepare_commitments(&to_prepare).unwrap();
+        assert_ne!(next[0].0, prepared[0].0);
+
+        prover.close().await.unwrap();
+
+        (prepared, output)
+    };
+
+    let ((prepared, prover_output), verifier_obs) =
+        tokio::join!(prover_fut, run_verifier(verifier, Some(client_socket)));
+
+    session_p_handle.close();
+    session_v_handle.close();
+
+    let _ = server_task.await.unwrap();
+
+    let hashes = |commitments: Vec<TranscriptCommitment>| {
+        commitments
+            .into_iter()
+            .map(|commitment| match commitment {
+                TranscriptCommitment::Hash(hash) => hash,
+                _ => panic!("only hash commitments were requested"),
+            })
+            .collect::<Vec<_>>()
+    };
+    let proven = hashes(prover_output.transcript_commitments);
+    assert_eq!(proven.len(), 2);
+    assert_eq!(proven[1], prepared[0].0);
+    assert_eq!(hashes(verifier_obs.output.transcript_commitments), proven);
+
+    // The commitment that was not prepared got a blinder of its own.
+    let blinders = prover_output
+        .transcript_secrets
+        .iter()
+        .map(|secret| match secret {
+            TranscriptSecret::Hash(secret) => secret.blinder.as_bytes(),
+            _ => panic!("only hash commitments were requested"),
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(blinders[1], prepared[0].1.blinder.as_bytes());
+    assert_ne!(blinders[0], blinders[1]);
 }
