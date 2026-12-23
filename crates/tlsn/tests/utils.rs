@@ -10,7 +10,10 @@ use tlsn::{
     connection::{CertBinding, ServerName, TlsVersion},
     hash::HashAlgId,
     prover::Prover,
-    transcript::{Direction, Transcript, TranscriptCommitConfig, TranscriptCommitmentKind},
+    transcript::{
+        Direction, Transcript, TranscriptCommitConfig, TranscriptCommitment,
+        TranscriptCommitmentKind,
+    },
     verifier::{Verifier, VerifierCommitStart},
     webpki::{CertificateDer, RootCertStore},
 };
@@ -120,6 +123,15 @@ pub async fn finish_prover(
 
     let transcript_commit = builder.build().unwrap();
 
+    let mut builder = TranscriptCommitConfig::builder(prover.transcript());
+    builder
+        .commit_with_kind(&(0..recv_tx_len), Direction::Received, kind)
+        .unwrap()
+        .commit_with_kind(&(1..sent_tx_len - 1), Direction::Sent, kind)
+        .unwrap();
+    let to_prepare = builder.build().unwrap();
+    let prepared = prover.prepare_commitments(&to_prepare).unwrap();
+
     let mut builder = ProveConfig::builder(prover.transcript());
 
     builder.server_identity();
@@ -133,6 +145,11 @@ pub async fn finish_prover(
     let transcript = prover.transcript().clone();
     let output = prover.prove(&config).await.unwrap();
     prover.close().await.unwrap();
+
+    assert_eq!(output.transcript_commitments.len(), 4);
+    for ((hash, _), proven) in prepared.iter().zip(&output.transcript_commitments[1..]) {
+        assert!(matches!(proven, TranscriptCommitment::Hash(proven) if proven == hash));
+    }
 
     (transcript, output)
 }
