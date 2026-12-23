@@ -400,13 +400,14 @@ pub struct HashOpening {
     pub blinder: Vec<u8>,
 }
 
-/// Output of [`SdkProver::reveal`].
+/// Output of [`SdkProver::reveal`] and [`SdkProver::prepare_commitments`].
 ///
 /// Mirrors the shape of the input [`Commit`]: `sent[i]` opens `commit.sent[i]`
-/// and likewise for `recv`. Both vectors are empty when no commit was
-/// supplied.
+/// and likewise for `recv`, except that a range repeated with the same algorithm
+/// has a single opening. Both vectors are empty when no commit was supplied.
 ///
 /// [`SdkProver::reveal`]: crate::prover::SdkProver::reveal
+/// [`SdkProver::prepare_commitments`]: crate::prover::SdkProver::prepare_commitments
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct RevealOutput {
     /// Openings for `commit.sent`, in input order.

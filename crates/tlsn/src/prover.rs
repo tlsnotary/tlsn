@@ -42,7 +42,11 @@ use tlsn_core::{
         prove::ProveConfig, prover::ProverConfig, tls::TlsClientConfig, tls_commit::TlsCommitConfig,
     },
     connection::{HandshakeData, ServerName, TlsVersion},
-    transcript::{TlsTranscript, Transcript},
+    hash::HashProvider,
+    transcript::{
+        TlsTranscript, Transcript, TranscriptCommitConfig,
+        hash::{PlaintextHash, PlaintextHashSecret, hash_plaintext},
+    },
 };
 use tlsn_mux::{Handle, Stream};
 use tracing::{Span, debug, info_span, instrument};
@@ -540,6 +544,7 @@ where
                 keys,
                 tls_transcript,
                 transcript,
+                prepared: Vec::new(),
             },
         };
 
@@ -790,11 +795,72 @@ impl Prover<state::Committed> {
         &self.state.transcript
     }
 
+    /// Prepares hash commitments and returns their openings, in the order of
+    /// `config`, so that they can be used while [`prove`](Self::prove) runs.
+    ///
+    /// Nothing is sent to the verifier, and nothing is proven until `prove`
+    /// succeeds: do not release anything derived from the openings before that.
+    /// It reuses the blinders drawn here, and fails if its configuration lacks
+    /// one of these commitments or if a proven hash differs.
+    ///
+    /// The commitments stay prepared until a `prove` succeeds. Preparing again
+    /// before that is an error.
+    ///
+    /// # Arguments
+    ///
+    /// * `config` - The commitments to prepare.
+    #[instrument(parent = &self.span, level = "debug", skip_all, err)]
+    pub fn prepare_commitments(
+        &mut self,
+        config: &TranscriptCommitConfig,
+    ) -> Result<Vec<(PlaintextHash, PlaintextHashSecret)>> {
+        let state::Committed {
+            transcript,
+            prepared,
+            ..
+        } = &mut self.state;
+
+        if !prepared.is_empty() {
+            return Err(Error::config().with_msg("commitments were already prepared"));
+        }
+
+        let provider = HashProvider::default();
+        *prepared = config
+            .iter_hash()
+            .map(|((direction, idx), alg)| {
+                let hasher = provider
+                    .get(alg)
+                    .map_err(|e| Error::config().with_source(e))?;
+                let plaintext = transcript.get(*direction, idx).ok_or_else(|| {
+                    Error::config().with_msg("commitment is out of bounds of the transcript")
+                })?;
+                let blinder = rand::random();
+
+                Ok((
+                    PlaintextHash {
+                        direction: *direction,
+                        idx: idx.clone(),
+                        hash: hash_plaintext(hasher, plaintext.data(), &blinder),
+                    },
+                    PlaintextHashSecret {
+                        direction: *direction,
+                        idx: idx.clone(),
+                        alg: *alg,
+                        blinder,
+                    },
+                ))
+            })
+            .collect::<Result<_>>()?;
+
+        Ok(prepared.clone())
+    }
+
     /// Proves information to the verifier.
     ///
     /// # Arguments
     ///
-    /// * `config` - The disclosure configuration.
+    /// * `config` - The disclosure configuration. It must include every
+    ///   [prepared](Self::prepare_commitments) commitment.
     #[instrument(parent = &self.span, level = "info", skip_all, err)]
     pub async fn prove(&mut self, config: &ProveConfig) -> Result<ProverOutput> {
         let ctx = self
@@ -807,10 +873,22 @@ impl Prover<state::Committed> {
             server_name,
             tls_transcript,
             transcript,
+            prepared,
             ..
         } = &mut self.state;
 
         validate_server_identity_config(tls_transcript.version(), config.server_identity())?;
+
+        for (_, secret) in prepared.iter() {
+            let is_configured = config.transcript_commit().is_some_and(|commit| {
+                commit.iter_hash().any(|((direction, idx), alg)| {
+                    (direction, idx, alg) == (&secret.direction, &secret.idx, &secret.alg)
+                })
+            });
+            if !is_configured {
+                return Err(Error::config().with_msg("a prepared commitment is not being proven"));
+            }
+        }
 
         let handshake = config.server_identity().then(|| {
             (
@@ -859,7 +937,10 @@ impl Prover<state::Committed> {
                     .with_source(e)
             })?;
 
-        let output = prove::prove(ctx, vm, keys, transcript, tls_transcript, config).await?;
+        let output =
+            prove::prove(ctx, vm, keys, transcript, tls_transcript, config, prepared).await?;
+
+        prepared.clear();
 
         Ok(output)
     }

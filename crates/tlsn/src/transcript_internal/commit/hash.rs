@@ -60,18 +60,24 @@ impl HashCommitFuture {
     }
 }
 
-/// Prove plaintext hash commitments.
+/// Prove plaintext hash commitments, reusing the blinders of prepared ones.
 pub(crate) fn prove_hash(
     vm: &mut dyn Vm<Binary>,
     refs: &TranscriptRefs,
     idxs: impl IntoIterator<Item = (Direction, RangeSet<usize>, HashAlgId)>,
+    prepared: &[(PlaintextHash, PlaintextHashSecret)],
 ) -> Result<(HashCommitFuture, Vec<PlaintextHashSecret>), HashCommitError> {
     let mut futs = Vec::new();
     let mut secrets = Vec::new();
     for (direction, idx, alg, hash_ref, blinder_ref) in
         hash_commit_inner(vm, Role::Prover, refs, idxs)?
     {
-        let blinder: Blinder = rand::random();
+        let blinder: Blinder = prepared
+            .iter()
+            .find(|(_, secret)| {
+                (secret.direction, &secret.idx, secret.alg) == (direction, &idx, alg)
+            })
+            .map_or_else(rand::random, |(_, secret)| secret.blinder.clone());
 
         vm.assign(blinder_ref, blinder.as_bytes().to_vec())?;
         vm.commit(blinder_ref)?;

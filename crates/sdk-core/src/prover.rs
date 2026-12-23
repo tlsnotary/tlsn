@@ -15,7 +15,7 @@ use tlsn::{
 };
 use tlsn_core::{
     ProverOutput,
-    transcript::{Direction, TranscriptCommitment, TranscriptSecret},
+    transcript::{Direction, TranscriptCommitConfig, TranscriptCommitment, TranscriptSecret},
 };
 use tracing::{error, info};
 
@@ -365,6 +365,36 @@ impl SdkProver {
         Ok(Transcript::from(prover.transcript()))
     }
 
+    /// Prepares the hash commitments of a [`Commit`] and returns their openings,
+    /// so that they can be used while [`reveal`](Self::reveal) runs.
+    ///
+    /// Pass the same [`Commit`] to `reveal`, which returns exactly these
+    /// openings or fails. Nothing is proven until it succeeds: do not release
+    /// anything derived from the openings before that. Preparing twice is an
+    /// error.
+    pub fn prepare_commitments(&mut self, commit: &Commit) -> Result<RevealOutput> {
+        let State::Committed { prover, .. } = &mut self.state else {
+            return Err(SdkError::invalid_state("prover is not in committed state"));
+        };
+
+        let config = build_commit_config(prover.transcript(), commit)?;
+        let (transcript_commitments, transcript_secrets) = prover
+            .prepare_commitments(&config)?
+            .into_iter()
+            .map(|(hash, secret)| {
+                (
+                    TranscriptCommitment::Hash(hash),
+                    TranscriptSecret::Hash(secret),
+                )
+            })
+            .unzip();
+
+        build_reveal_output(ProverOutput {
+            transcript_commitments,
+            transcript_secrets,
+        })
+    }
+
     /// Reveals data to the verifier and finalizes the protocol.
     ///
     /// Optionally accepts a [`Commit`] with ranges to hash-commit (blinded,
@@ -398,27 +428,7 @@ impl SdkProver {
 
         // Build transcript commit config for hash-commitment ranges.
         if let Some(commit) = commit {
-            let mut commit_builder =
-                tlsn_core::transcript::TranscriptCommitConfig::builder(prover.transcript());
-
-            for (ranges, direction) in [
-                (&commit.sent, tlsn_core::transcript::Direction::Sent),
-                (&commit.recv, tlsn_core::transcript::Direction::Received),
-            ] {
-                for cr in ranges {
-                    let alg: tlsn_core::hash::HashAlgId = cr.algorithm.into();
-                    let kind = tlsn_core::transcript::TranscriptCommitmentKind::Hash { alg };
-                    commit_builder
-                        .commit_with_kind(cr.range(), direction, kind)
-                        .map_err(|e| SdkError::config(e.to_string()))?;
-                }
-            }
-
-            builder.transcript_commit(
-                commit_builder
-                    .build()
-                    .map_err(|e| SdkError::config(e.to_string()))?,
-            );
+            builder.transcript_commit(build_commit_config(prover.transcript(), &commit)?);
         }
 
         let config = builder.build()?;
@@ -462,6 +472,28 @@ impl SdkProver {
             .finish()
             .await
     }
+}
+
+fn build_commit_config(
+    transcript: &tlsn_core::transcript::Transcript,
+    commit: &Commit,
+) -> Result<TranscriptCommitConfig> {
+    let mut builder = TranscriptCommitConfig::builder(transcript);
+
+    for (ranges, direction) in [
+        (&commit.sent, Direction::Sent),
+        (&commit.recv, Direction::Received),
+    ] {
+        for cr in ranges {
+            let alg: tlsn_core::hash::HashAlgId = cr.algorithm.into();
+            let kind = tlsn_core::transcript::TranscriptCommitmentKind::Hash { alg };
+            builder
+                .commit_with_kind(cr.range(), direction, kind)
+                .map_err(|e| SdkError::config(e.to_string()))?;
+        }
+    }
+
+    builder.build().map_err(|e| SdkError::config(e.to_string()))
 }
 
 fn build_reveal_output(output: ProverOutput) -> Result<RevealOutput> {
