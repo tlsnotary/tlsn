@@ -13,6 +13,7 @@ use wasm_bindgen::{JsCast, JsError, prelude::*};
 
 use crate::{
     io::{AdapterStateHandle, JsIo, JsIoAdapter},
+    js_error,
     types::*,
 };
 
@@ -37,10 +38,9 @@ impl JsProver {
     /// Creates a new Prover with the given configuration.
     #[wasm_bindgen(constructor)]
     pub fn new(config: Ts<ProverConfig>) -> Result<JsProver> {
-        let config = crate::strict::from_wasm_strict(config.js_value())
-            .map_err(|e| JsError::new(&e.to_string()))?;
+        let config = crate::strict::from_wasm_strict(config.js_value()).map_err(js_error)?;
         let core_config = convert_prover_config(config)?;
-        let inner = SdkProver::new(core_config).map_err(|e| JsError::new(&e.to_string()))?;
+        let inner = SdkProver::new(core_config).map_err(js_error)?;
         Ok(JsProver {
             inner,
             progress_callback: None,
@@ -76,10 +76,7 @@ impl JsProver {
         let adapter = JsIoAdapter::new(channel.clone().unchecked_into());
         self.remainder = Some(adapter.state_handle());
         self.channel = Some(channel);
-        self.inner
-            .setup(adapter)
-            .await
-            .map_err(|e| JsError::new(&e.to_string()))?;
+        self.inner.setup(adapter).await.map_err(js_error)?;
 
         self.emit_progress("MPC_SETUP", 0.2, "MPC setup complete");
 
@@ -105,9 +102,7 @@ impl JsProver {
             "Connecting to application server...",
         );
 
-        let request = request
-            .to_rust()
-            .map_err(|e| JsError::new(&e.to_string()))?;
+        let request = request.to_rust().map_err(js_error)?;
         let core_request = convert_http_request(request);
 
         self.emit_progress("SENDING_REQUEST", 0.4, "Sending request...");
@@ -126,24 +121,21 @@ impl JsProver {
                 return Err(JsError::new("server_io must not be provided in proxy mode"));
             }
         }
-        .map_err(|e| JsError::new(&e.to_string()))?;
+        .map_err(js_error)?;
 
         self.emit_progress("REQUEST_COMPLETE", 0.5, "Response received");
 
         convert_http_response(core_response)
             .into_ts()
-            .map_err(|e| JsError::new(&e.to_string()))
+            .map_err(js_error)
     }
 
     /// Returns the transcript of the TLS session.
     pub fn transcript(&self) -> Result<Ts<Transcript>> {
-        let core_transcript = self
-            .inner
-            .transcript()
-            .map_err(|e| JsError::new(&e.to_string()))?;
+        let core_transcript = self.inner.transcript().map_err(js_error)?;
         convert_transcript(core_transcript)
             .into_ts()
-            .map_err(|e| JsError::new(&e.to_string()))
+            .map_err(js_error)
     }
 
     /// Reveals data to the verifier and finalizes the protocol.
@@ -162,9 +154,9 @@ impl JsProver {
     ) -> Result<Ts<RevealOutput>> {
         self.emit_progress("REVEAL", 0.7, "Proving and revealing data...");
 
-        let reveal = reveal.to_rust().map_err(|e| JsError::new(&e.to_string()))?;
+        let reveal = reveal.to_rust().map_err(js_error)?;
         let commit = commit
-            .map(|commit| commit.to_rust().map_err(|e| JsError::new(&e.to_string())))
+            .map(|commit| commit.to_rust().map_err(js_error))
             .transpose()?;
 
         let core_reveal = convert_reveal(reveal);
@@ -174,13 +166,11 @@ impl JsProver {
             .inner
             .reveal(core_reveal, core_commit)
             .await
-            .map_err(|e| JsError::new(&e.to_string()))?;
+            .map_err(js_error)?;
 
         self.emit_progress("FINALIZED", 0.95, "Protocol finalized");
 
-        convert_reveal_output(output)
-            .into_ts()
-            .map_err(|e| JsError::new(&e.to_string()))
+        convert_reveal_output(output).into_ts().map_err(js_error)
     }
 
     /// Waits until TLSNotary has released the injected verifier IO.
@@ -188,10 +178,7 @@ impl JsProver {
     /// After this resolves, JavaScript may safely reuse the original
     /// `IoChannel` for an application-level protocol.
     pub async fn finish(&mut self) -> Result<()> {
-        self.inner
-            .finish()
-            .await
-            .map_err(|e| JsError::new(&e.to_string()))?;
+        self.inner.finish().await.map_err(js_error)?;
 
         // Any bytes the protocol over-read are pushed back via
         // `IoChannel.unread`, so they remain available to the next `read()`.
@@ -265,7 +252,7 @@ fn convert_prover_config(config: ProverConfig) -> Result<CoreProverConfig> {
         max_mux_memory: config.session.max_mux_memory,
     });
 
-    builder.build().map_err(|e| JsError::new(&e.to_string()))
+    builder.build().map_err(js_error)
 }
 
 fn convert_http_request(request: HttpRequest) -> tlsn_sdk_core::HttpRequest {
