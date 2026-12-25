@@ -12,6 +12,7 @@ use wasm_bindgen::{JsCast, prelude::*};
 
 use crate::{
     io::{AdapterStateHandle, JsIo, JsIoAdapter},
+    js_error,
     types::VerifierOutput,
 };
 
@@ -36,8 +37,7 @@ impl JsVerifier {
     /// Creates a new Verifier with the given configuration.
     #[wasm_bindgen(constructor)]
     pub fn new(config: Ts<VerifierConfig>) -> Result<JsVerifier> {
-        let config = crate::strict::from_wasm_strict(config.js_value())
-            .map_err(|e| JsError::new(&e.to_string()))?;
+        let config = crate::strict::from_wasm_strict(config.js_value()).map_err(js_error)?;
         let core_config = convert_verifier_config(config)?;
         let inner = SdkVerifier::new(core_config);
         Ok(JsVerifier {
@@ -58,10 +58,7 @@ impl JsVerifier {
         let adapter = JsIoAdapter::new(channel.clone().unchecked_into());
         self.remainder = Some(adapter.state_handle());
         self.channel = Some(channel);
-        self.inner
-            .connect(adapter)
-            .await
-            .map_err(|e| JsError::new(&e.to_string()))
+        self.inner.connect(adapter).await.map_err(js_error)
     }
 
     /// Performs the commitment handshake with the prover.
@@ -70,10 +67,7 @@ impl JsVerifier {
     /// mode. When a server name is returned, call `set_server_socket()`
     /// with a connection to that server before calling `run()`.
     pub async fn setup(&mut self) -> Result<Option<String>> {
-        self.inner
-            .setup()
-            .await
-            .map_err(|e| JsError::new(&e.to_string()))
+        self.inner.setup().await.map_err(js_error)
     }
 
     /// Provides the server socket for proxy mode.
@@ -88,29 +82,22 @@ impl JsVerifier {
     pub fn set_server_socket(&mut self, server_io: JsIo) -> Result<()> {
         self.inner
             .set_server_socket(JsIoAdapter::new(server_io))
-            .map_err(|e| JsError::new(&e.to_string()))
+            .map_err(js_error)
     }
 
     /// Runs the verifier until the TLS connection is closed.
     ///
     /// In proxy mode, `set_server_socket()` must be called first.
     pub async fn run(&mut self) -> Result<()> {
-        self.inner
-            .run()
-            .await
-            .map_err(|e| JsError::new(&e.to_string()))
+        self.inner.run().await.map_err(js_error)
     }
 
     /// Verifies the connection and finalizes the protocol.
     pub async fn verify(&mut self) -> Result<Ts<VerifierOutput>> {
-        let core_output = self
-            .inner
-            .verify()
-            .await
-            .map_err(|e| JsError::new(&e.to_string()))?;
+        let core_output = self.inner.verify().await.map_err(js_error)?;
         convert_verifier_output(core_output)
             .into_ts()
-            .map_err(|e| JsError::new(&e.to_string()))
+            .map_err(js_error)
     }
 
     /// Waits until TLSNotary has released the injected prover IO.
@@ -118,10 +105,7 @@ impl JsVerifier {
     /// After this resolves, JavaScript may safely reuse the original
     /// `IoChannel` for an application-level protocol.
     pub async fn finish(&mut self) -> Result<()> {
-        self.inner
-            .finish()
-            .await
-            .map_err(|e| JsError::new(&e.to_string()))?;
+        self.inner.finish().await.map_err(js_error)?;
 
         // Any bytes the protocol over-read are pushed back via
         // `IoChannel.unread`, so they remain available to the next `read()`.
@@ -153,7 +137,7 @@ fn convert_verifier_config(config: VerifierConfig) -> Result<CoreVerifierConfig>
         max_mux_memory: config.session.max_mux_memory,
     });
 
-    builder.build().map_err(|e| JsError::new(&e.to_string()))
+    builder.build().map_err(js_error)
 }
 
 fn convert_verifier_output(output: tlsn_sdk_core::VerifierOutput) -> VerifierOutput {
