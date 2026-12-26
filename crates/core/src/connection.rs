@@ -1,6 +1,6 @@
 //! TLS connection types.
 
-use std::fmt;
+use std::{fmt, str::FromStr};
 
 use rustls_pki_types as webpki_types;
 use serde::{Deserialize, Serialize};
@@ -87,15 +87,23 @@ impl AsRef<str> for DnsName {
 #[error("invalid DNS name")]
 pub struct InvalidDnsNameError {}
 
-impl TryFrom<&str> for DnsName {
-    type Error = InvalidDnsNameError;
+impl FromStr for DnsName {
+    type Err = InvalidDnsNameError;
 
-    fn try_from(value: &str) -> Result<Self, Self::Error> {
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
         // Borrow validation from rustls
         match webpki_types::DnsName::try_from_str(value) {
             Ok(_) => Ok(DnsName(value.to_string())),
             Err(_) => Err(InvalidDnsNameError {}),
         }
+    }
+}
+
+impl TryFrom<&str> for DnsName {
+    type Error = InvalidDnsNameError;
+
+    fn try_from(value: &str) -> Result<Self, Self::Error> {
+        value.parse()
     }
 }
 

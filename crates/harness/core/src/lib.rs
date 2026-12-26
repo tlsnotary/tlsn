@@ -3,7 +3,10 @@ pub mod network;
 pub mod rpc;
 pub mod test;
 
-use std::fmt::{self, Display};
+use std::{
+    fmt::{self, Display},
+    str::FromStr,
+};
 
 use serde::{Deserialize, Serialize};
 
@@ -32,15 +35,23 @@ pub enum IoMode {
     Server,
 }
 
-impl TryFrom<&str> for IoMode {
-    type Error = &'static str;
+impl FromStr for IoMode {
+    type Err = &'static str;
 
-    fn try_from(value: &str) -> Result<Self, Self::Error> {
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
         match value.to_lowercase().as_str() {
             "client" => Ok(IoMode::Client),
             "server" => Ok(IoMode::Server),
             _ => Err("Invalid io mode"),
         }
+    }
+}
+
+impl TryFrom<&str> for IoMode {
+    type Error = &'static str;
+
+    fn try_from(value: &str) -> Result<Self, Self::Error> {
+        value.parse()
     }
 }
 

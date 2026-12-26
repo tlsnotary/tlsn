@@ -1,4 +1,4 @@
-use std::{error::Error as StdError, fmt};
+use std::{error::Error as StdError, fmt, str::FromStr};
 
 use rustls_pki_types as pki_types;
 
@@ -68,13 +68,20 @@ impl ServerName {
 
 /// Attempt to make a ServerName from a string by parsing
 /// it as a DNS name.
-impl TryFrom<&str> for ServerName {
-    type Error = InvalidDnsNameError;
-    fn try_from(s: &str) -> Result<Self, Self::Error> {
+impl FromStr for ServerName {
+    type Err = InvalidDnsNameError;
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
         match pki_types::DnsName::try_from(s) {
             Ok(dns) => Ok(Self(pki_types::ServerName::DnsName(dns.to_owned()))),
             Err(_) => Err(InvalidDnsNameError),
         }
+    }
+}
+
+impl TryFrom<&str> for ServerName {
+    type Error = InvalidDnsNameError;
+    fn try_from(s: &str) -> Result<Self, Self::Error> {
+        s.parse()
     }
 }
 
