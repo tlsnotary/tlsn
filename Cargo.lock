@@ -1642,7 +1642,7 @@ checksum = "e0921b3876b3a1df8a1c9f912e7f94342458022c2e84288015893d83c4d62a79"
 [[package]]
 name = "clmul"
 version = "0.1.0-beta.1"
-source = "git+https://github.com/tlsnotary/mpz2?rev=8354b77c5b63c8b51561cbf4edecf66debd4293e#8354b77c5b63c8b51561cbf4edecf66debd4293e"
+source = "git+https://github.com/tlsnotary/mpz2?rev=68a56e67d24fd8a2b46abe260adde8f4a7474281#68a56e67d24fd8a2b46abe260adde8f4a7474281"
 dependencies = [
  "cfg-if",
  "cpufeatures 0.3.1",
@@ -1691,7 +1691,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "dec64a10a1f3012c9950a1759c99e09444a61087441a9b1ced0039c21365f859"
 dependencies = [
  "cfg-if",
- "cpufeatures 0.3.1",
+ "cpufeatures 0.2.17",
  "proptest",
  "serde_core",
 ]
@@ -2605,7 +2605,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e35d6e78f4cebb90e51d543db8fe41528851d6deeef6ef21ebd4bfdc1e784776"
 dependencies = [
  "libc",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -3450,7 +3450,7 @@ checksum = "3640c1c38b8e4e43584d8df18be5fc6b0aa314ce6ebf51b53313d4306cca8e46"
 dependencies = [
  "hermit-abi",
  "libc",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -3763,7 +3763,7 @@ checksum = "47e1ffaa40ddd1f3ed91f717a33c8c0ee23fff369e3aa8772b9605cc1d22f4c3"
 [[package]]
 name = "matrix-transpose"
 version = "0.1.0-beta.1"
-source = "git+https://github.com/tlsnotary/mpz2?rev=8354b77c5b63c8b51561cbf4edecf66debd4293e#8354b77c5b63c8b51561cbf4edecf66debd4293e"
+source = "git+https://github.com/tlsnotary/mpz2?rev=68a56e67d24fd8a2b46abe260adde8f4a7474281#68a56e67d24fd8a2b46abe260adde8f4a7474281"
 dependencies = [
  "thiserror 2.0.21",
 ]
@@ -3829,7 +3829,7 @@ dependencies = [
 [[package]]
 name = "mpz-circuits"
 version = "0.1.0-beta.1"
-source = "git+https://github.com/tlsnotary/mpz2?rev=8354b77c5b63c8b51561cbf4edecf66debd4293e#8354b77c5b63c8b51561cbf4edecf66debd4293e"
+source = "git+https://github.com/tlsnotary/mpz2?rev=68a56e67d24fd8a2b46abe260adde8f4a7474281#68a56e67d24fd8a2b46abe260adde8f4a7474281"
 dependencies = [
  "mpz-circuits-core",
  "mpz-circuits-data",
@@ -3838,7 +3838,7 @@ dependencies = [
 [[package]]
 name = "mpz-circuits-core"
 version = "0.1.0-beta.1"
-source = "git+https://github.com/tlsnotary/mpz2?rev=8354b77c5b63c8b51561cbf4edecf66debd4293e#8354b77c5b63c8b51561cbf4edecf66debd4293e"
+source = "git+https://github.com/tlsnotary/mpz2?rev=68a56e67d24fd8a2b46abe260adde8f4a7474281#68a56e67d24fd8a2b46abe260adde8f4a7474281"
 dependencies = [
  "bincode",
  "itybity 0.3.3",
@@ -3853,7 +3853,7 @@ dependencies = [
 [[package]]
 name = "mpz-circuits-data"
 version = "0.1.0-beta.1"
-source = "git+https://github.com/tlsnotary/mpz2?rev=8354b77c5b63c8b51561cbf4edecf66debd4293e#8354b77c5b63c8b51561cbf4edecf66debd4293e"
+source = "git+https://github.com/tlsnotary/mpz2?rev=68a56e67d24fd8a2b46abe260adde8f4a7474281#68a56e67d24fd8a2b46abe260adde8f4a7474281"
 dependencies = [
  "bincode",
  "mpz-circuits-core",
@@ -3863,7 +3863,7 @@ dependencies = [
 [[package]]
 name = "mpz-cointoss-core"
 version = "0.1.0-beta.1"
-source = "git+https://github.com/tlsnotary/mpz2?rev=8354b77c5b63c8b51561cbf4edecf66debd4293e#8354b77c5b63c8b51561cbf4edecf66debd4293e"
+source = "git+https://github.com/tlsnotary/mpz2?rev=68a56e67d24fd8a2b46abe260adde8f4a7474281#68a56e67d24fd8a2b46abe260adde8f4a7474281"
 dependencies = [
  "mpz-core",
  "opaque-debug",
@@ -3875,7 +3875,7 @@ dependencies = [
 [[package]]
 name = "mpz-common"
 version = "0.1.0-beta.1"
-source = "git+https://github.com/tlsnotary/mpz2?rev=8354b77c5b63c8b51561cbf4edecf66debd4293e#8354b77c5b63c8b51561cbf4edecf66debd4293e"
+source = "git+https://github.com/tlsnotary/mpz2?rev=68a56e67d24fd8a2b46abe260adde8f4a7474281#68a56e67d24fd8a2b46abe260adde8f4a7474281"
 dependencies = [
  "async-task",
  "async-trait",
@@ -3895,7 +3895,7 @@ dependencies = [
 [[package]]
 name = "mpz-core"
 version = "0.1.0-beta.1"
-source = "git+https://github.com/tlsnotary/mpz2?rev=8354b77c5b63c8b51561cbf4edecf66debd4293e#8354b77c5b63c8b51561cbf4edecf66debd4293e"
+source = "git+https://github.com/tlsnotary/mpz2?rev=68a56e67d24fd8a2b46abe260adde8f4a7474281#68a56e67d24fd8a2b46abe260adde8f4a7474281"
 dependencies = [
  "aes 0.9.4",
  "bcs 0.2.2",
@@ -3919,7 +3919,7 @@ dependencies = [
 [[package]]
 name = "mpz-fields"
 version = "0.1.0-beta.1"
-source = "git+https://github.com/tlsnotary/mpz2?rev=8354b77c5b63c8b51561cbf4edecf66debd4293e#8354b77c5b63c8b51561cbf4edecf66debd4293e"
+source = "git+https://github.com/tlsnotary/mpz2?rev=68a56e67d24fd8a2b46abe260adde8f4a7474281#68a56e67d24fd8a2b46abe260adde8f4a7474281"
 dependencies = [
  "cpufeatures 0.3.1",
  "crypto-bigint 0.7.11",
@@ -3938,7 +3938,7 @@ dependencies = [
 [[package]]
 name = "mpz-garble"
 version = "0.1.0-beta.1"
-source = "git+https://github.com/tlsnotary/mpz2?rev=8354b77c5b63c8b51561cbf4edecf66debd4293e#8354b77c5b63c8b51561cbf4edecf66debd4293e"
+source = "git+https://github.com/tlsnotary/mpz2?rev=68a56e67d24fd8a2b46abe260adde8f4a7474281#68a56e67d24fd8a2b46abe260adde8f4a7474281"
 dependencies = [
  "async-trait",
  "derive_builder 0.20.2",
@@ -3963,7 +3963,7 @@ dependencies = [
 [[package]]
 name = "mpz-garble-core"
 version = "0.1.0-beta.1"
-source = "git+https://github.com/tlsnotary/mpz2?rev=8354b77c5b63c8b51561cbf4edecf66debd4293e#8354b77c5b63c8b51561cbf4edecf66debd4293e"
+source = "git+https://github.com/tlsnotary/mpz2?rev=68a56e67d24fd8a2b46abe260adde8f4a7474281#68a56e67d24fd8a2b46abe260adde8f4a7474281"
 dependencies = [
  "aes 0.9.4",
  "bitvec",
@@ -3993,7 +3993,7 @@ dependencies = [
 [[package]]
 name = "mpz-hash"
 version = "0.1.0-beta.1"
-source = "git+https://github.com/tlsnotary/mpz2?rev=8354b77c5b63c8b51561cbf4edecf66debd4293e#8354b77c5b63c8b51561cbf4edecf66debd4293e"
+source = "git+https://github.com/tlsnotary/mpz2?rev=68a56e67d24fd8a2b46abe260adde8f4a7474281#68a56e67d24fd8a2b46abe260adde8f4a7474281"
 dependencies = [
  "blake3",
  "itybity 0.3.3",
@@ -4006,7 +4006,7 @@ dependencies = [
 [[package]]
 name = "mpz-ideal-vm"
 version = "0.1.0-beta.1"
-source = "git+https://github.com/tlsnotary/mpz2?rev=8354b77c5b63c8b51561cbf4edecf66debd4293e#8354b77c5b63c8b51561cbf4edecf66debd4293e"
+source = "git+https://github.com/tlsnotary/mpz2?rev=68a56e67d24fd8a2b46abe260adde8f4a7474281#68a56e67d24fd8a2b46abe260adde8f4a7474281"
 dependencies = [
  "async-trait",
  "futures",
@@ -4023,7 +4023,7 @@ dependencies = [
 [[package]]
 name = "mpz-memory-core"
 version = "0.1.0-beta.1"
-source = "git+https://github.com/tlsnotary/mpz2?rev=8354b77c5b63c8b51561cbf4edecf66debd4293e#8354b77c5b63c8b51561cbf4edecf66debd4293e"
+source = "git+https://github.com/tlsnotary/mpz2?rev=68a56e67d24fd8a2b46abe260adde8f4a7474281#68a56e67d24fd8a2b46abe260adde8f4a7474281"
 dependencies = [
  "blake3",
  "futures",
@@ -4038,7 +4038,7 @@ dependencies = [
 [[package]]
 name = "mpz-ole"
 version = "0.1.0-beta.1"
-source = "git+https://github.com/tlsnotary/mpz2?rev=8354b77c5b63c8b51561cbf4edecf66debd4293e#8354b77c5b63c8b51561cbf4edecf66debd4293e"
+source = "git+https://github.com/tlsnotary/mpz2?rev=68a56e67d24fd8a2b46abe260adde8f4a7474281#68a56e67d24fd8a2b46abe260adde8f4a7474281"
 dependencies = [
  "async-trait",
  "futures",
@@ -4056,7 +4056,7 @@ dependencies = [
 [[package]]
 name = "mpz-ole-core"
 version = "0.1.0-beta.1"
-source = "git+https://github.com/tlsnotary/mpz2?rev=8354b77c5b63c8b51561cbf4edecf66debd4293e#8354b77c5b63c8b51561cbf4edecf66debd4293e"
+source = "git+https://github.com/tlsnotary/mpz2?rev=68a56e67d24fd8a2b46abe260adde8f4a7474281#68a56e67d24fd8a2b46abe260adde8f4a7474281"
 dependencies = [
  "hybrid-array",
  "mpz-common",
@@ -4071,7 +4071,7 @@ dependencies = [
 [[package]]
 name = "mpz-ot"
 version = "0.1.0-beta.1"
-source = "git+https://github.com/tlsnotary/mpz2?rev=8354b77c5b63c8b51561cbf4edecf66debd4293e#8354b77c5b63c8b51561cbf4edecf66debd4293e"
+source = "git+https://github.com/tlsnotary/mpz2?rev=68a56e67d24fd8a2b46abe260adde8f4a7474281#68a56e67d24fd8a2b46abe260adde8f4a7474281"
 dependencies = [
  "async-trait",
  "cfg-if",
@@ -4093,7 +4093,7 @@ dependencies = [
 [[package]]
 name = "mpz-ot-core"
 version = "0.1.0-beta.1"
-source = "git+https://github.com/tlsnotary/mpz2?rev=8354b77c5b63c8b51561cbf4edecf66debd4293e#8354b77c5b63c8b51561cbf4edecf66debd4293e"
+source = "git+https://github.com/tlsnotary/mpz2?rev=68a56e67d24fd8a2b46abe260adde8f4a7474281#68a56e67d24fd8a2b46abe260adde8f4a7474281"
 dependencies = [
  "aes 0.9.4",
  "blake3",
@@ -4123,7 +4123,7 @@ dependencies = [
 [[package]]
 name = "mpz-share-conversion"
 version = "0.1.0-beta.1"
-source = "git+https://github.com/tlsnotary/mpz2?rev=8354b77c5b63c8b51561cbf4edecf66debd4293e#8354b77c5b63c8b51561cbf4edecf66debd4293e"
+source = "git+https://github.com/tlsnotary/mpz2?rev=68a56e67d24fd8a2b46abe260adde8f4a7474281#68a56e67d24fd8a2b46abe260adde8f4a7474281"
 dependencies = [
  "async-trait",
  "mpz-common",
@@ -4139,7 +4139,7 @@ dependencies = [
 [[package]]
 name = "mpz-share-conversion-core"
 version = "0.1.0-beta.1"
-source = "git+https://github.com/tlsnotary/mpz2?rev=8354b77c5b63c8b51561cbf4edecf66debd4293e#8354b77c5b63c8b51561cbf4edecf66debd4293e"
+source = "git+https://github.com/tlsnotary/mpz2?rev=68a56e67d24fd8a2b46abe260adde8f4a7474281#68a56e67d24fd8a2b46abe260adde8f4a7474281"
 dependencies = [
  "mpz-common",
  "mpz-core",
@@ -4153,7 +4153,7 @@ dependencies = [
 [[package]]
 name = "mpz-vm-core"
 version = "0.1.0-beta.1"
-source = "git+https://github.com/tlsnotary/mpz2?rev=8354b77c5b63c8b51561cbf4edecf66debd4293e#8354b77c5b63c8b51561cbf4edecf66debd4293e"
+source = "git+https://github.com/tlsnotary/mpz2?rev=68a56e67d24fd8a2b46abe260adde8f4a7474281#68a56e67d24fd8a2b46abe260adde8f4a7474281"
 dependencies = [
  "async-trait",
  "futures",
@@ -4166,7 +4166,7 @@ dependencies = [
 [[package]]
 name = "mpz-zk"
 version = "0.1.0-beta.1"
-source = "git+https://github.com/tlsnotary/mpz2?rev=8354b77c5b63c8b51561cbf4edecf66debd4293e#8354b77c5b63c8b51561cbf4edecf66debd4293e"
+source = "git+https://github.com/tlsnotary/mpz2?rev=68a56e67d24fd8a2b46abe260adde8f4a7474281#68a56e67d24fd8a2b46abe260adde8f4a7474281"
 dependencies = [
  "async-trait",
  "blake3",
@@ -4184,7 +4184,7 @@ dependencies = [
 [[package]]
 name = "mpz-zk-core"
 version = "0.1.0-beta.1"
-source = "git+https://github.com/tlsnotary/mpz2?rev=8354b77c5b63c8b51561cbf4edecf66debd4293e#8354b77c5b63c8b51561cbf4edecf66debd4293e"
+source = "git+https://github.com/tlsnotary/mpz2?rev=68a56e67d24fd8a2b46abe260adde8f4a7474281#68a56e67d24fd8a2b46abe260adde8f4a7474281"
 dependencies = [
  "blake3",
  "cfg-if",
@@ -4222,7 +4222,7 @@ version = "0.50.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7957b9740744892f114936ab4a57b3f487491bbeafaf8083688b16841a4240e5"
 dependencies = [
- "windows-sys 0.61.2",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -4346,7 +4346,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7d8fae84b431384b68627d0f9b3b1245fcf9f46f6c0e3dc902e9dce64edd1967"
 dependencies = [
  "libc",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -7392,7 +7392,7 @@ version = "0.1.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c2a7b1c03c876122aa43f3020e6c3c3ee5c05081c9a00739faf7503aeba10d22"
 dependencies = [
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
