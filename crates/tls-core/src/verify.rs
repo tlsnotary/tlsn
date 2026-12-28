@@ -485,13 +485,18 @@ pub enum SignatureAlgorithm {
 impl SignatureAlgorithm {
     pub fn from_alg(alg: &dyn pki_types::SignatureVerificationAlgorithm) -> Self {
         let id = alg.signature_alg_id();
-        if id == webpki::ring::ECDSA_P256_SHA256.signature_alg_id() {
+        // The ECDSA signature algorithm names the hash alone; the curve is in
+        // the public key's.
+        let is = |other: &dyn pki_types::SignatureVerificationAlgorithm| {
+            id == other.signature_alg_id() && alg.public_key_alg_id() == other.public_key_alg_id()
+        };
+        if is(webpki::ring::ECDSA_P256_SHA256) {
             SignatureAlgorithm::ECDSA_NISTP256_SHA256
-        } else if id == webpki::ring::ECDSA_P256_SHA384.signature_alg_id() {
+        } else if is(webpki::ring::ECDSA_P256_SHA384) {
             SignatureAlgorithm::ECDSA_NISTP256_SHA384
-        } else if id == webpki::ring::ECDSA_P384_SHA256.signature_alg_id() {
+        } else if is(webpki::ring::ECDSA_P384_SHA256) {
             SignatureAlgorithm::ECDSA_NISTP384_SHA256
-        } else if id == webpki::ring::ECDSA_P384_SHA384.signature_alg_id() {
+        } else if is(webpki::ring::ECDSA_P384_SHA384) {
             SignatureAlgorithm::ECDSA_NISTP384_SHA384
         } else if id == webpki::ring::ED25519.signature_alg_id() {
             SignatureAlgorithm::ED25519
@@ -650,5 +655,48 @@ mod tests {
             format!("{:?}", ServerCertVerified::assertion()),
             "ServerCertVerified(())"
         );
+    }
+
+    #[test]
+    fn signature_algorithm_from_alg() {
+        use SignatureAlgorithm as Label;
+        use webpki::ring as alg;
+
+        let rows = [
+            (alg::ECDSA_P256_SHA256, Label::ECDSA_NISTP256_SHA256),
+            (alg::ECDSA_P256_SHA384, Label::ECDSA_NISTP256_SHA384),
+            (alg::ECDSA_P384_SHA256, Label::ECDSA_NISTP384_SHA256),
+            (alg::ECDSA_P384_SHA384, Label::ECDSA_NISTP384_SHA384),
+            (
+                alg::RSA_PKCS1_2048_8192_SHA256,
+                Label::RSA_PKCS1_2048_8192_SHA256,
+            ),
+            (
+                alg::RSA_PKCS1_2048_8192_SHA384,
+                Label::RSA_PKCS1_2048_8192_SHA384,
+            ),
+            (
+                alg::RSA_PKCS1_2048_8192_SHA512,
+                Label::RSA_PKCS1_2048_8192_SHA512,
+            ),
+            (
+                alg::RSA_PSS_2048_8192_SHA256_LEGACY_KEY,
+                Label::RSA_PSS_2048_8192_SHA256_LEGACY_KEY,
+            ),
+            (
+                alg::RSA_PSS_2048_8192_SHA384_LEGACY_KEY,
+                Label::RSA_PSS_2048_8192_SHA384_LEGACY_KEY,
+            ),
+            (
+                alg::RSA_PSS_2048_8192_SHA512_LEGACY_KEY,
+                Label::RSA_PSS_2048_8192_SHA512_LEGACY_KEY,
+            ),
+        ];
+        let wrong: Vec<_> = rows
+            .into_iter()
+            .map(|(alg, label)| (SignatureAlgorithm::from_alg(alg), label))
+            .filter(|(got, label)| got != label)
+            .collect();
+        assert!(wrong.is_empty(), "(got, expected): {wrong:?}");
     }
 }
