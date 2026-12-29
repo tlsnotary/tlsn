@@ -6,6 +6,8 @@
 use serde::Serialize;
 use wasm_bindgen::prelude::*;
 
+use crate::js_error;
+
 /// Parses HTTP request/response transcripts and maps handlers to byte ranges.
 ///
 /// This is the WASM wrapper around `tlsn_sdk_core::compute_reveal`.
@@ -28,8 +30,7 @@ pub fn compute_reveal(sent: &[u8], recv: &[u8], handlers: JsValue) -> Result<JsV
     let handlers: Vec<tlsn_sdk_core::Handler> = serde_wasm_bindgen::from_value(handlers)
         .map_err(|e| JsError::new(&format!("failed to deserialize handlers: {e}")))?;
 
-    let output = tlsn_sdk_core::compute_reveal(sent, recv, &handlers)
-        .map_err(|e| JsError::new(&e.to_string()))?;
+    let output = tlsn_sdk_core::compute_reveal(sent, recv, &handlers).map_err(js_error)?;
     serialize_output(output)
 }
 
@@ -47,7 +48,7 @@ pub fn compute_reveal_with_server_identity(
 
     let output =
         tlsn_sdk_core::compute_reveal_with_server_identity(sent, recv, &handlers, server_identity)
-            .map_err(|e| JsError::new(&e.to_string()))?;
+            .map_err(js_error)?;
     serialize_output(output)
 }
 
@@ -59,7 +60,31 @@ fn serialize_output(
     // non-Object handler would silently lose all its fields when the
     // extension forwards the reveal_config to the verifier over WebSocket.
     let serializer = serde_wasm_bindgen::Serializer::json_compatible();
-    output
-        .serialize(&serializer)
-        .map_err(|e| JsError::new(&e.to_string()))
+    output.serialize(&serializer).map_err(js_error)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use js_sys::Array;
+    use wasm_bindgen_test::wasm_bindgen_test;
+
+    fn js_message(err: JsError) -> String {
+        let value: JsValue = err.into();
+        js_sys::Reflect::get(&value, &"message".into())
+            .expect("error should have a message property")
+            .as_string()
+            .expect("message should be a string")
+    }
+
+    #[wasm_bindgen_test]
+    fn compute_reveal_error_message_reaches_javascript() {
+        let err = compute_reveal(b"not http", b"not http", Array::new().into())
+            .expect_err("invalid transcripts should fail");
+
+        let message = js_message(err);
+        let prefix = "Handler: failed to parse HTTP request: ";
+        assert!(message.starts_with(prefix), "{message}");
+        assert!(message.len() > prefix.len(), "{message}");
+    }
 }
