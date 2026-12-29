@@ -37,6 +37,7 @@
 //! // Get transcript and reveal data.
 //! let transcript = prover.transcript()?;
 //! prover.reveal(Reveal::new().recv(0..100).server_identity(true), None).await?;
+//! // Use `.server_identity(false)` to hide the server identity from the verifier.
 //! ```
 
 #![deny(missing_docs, unreachable_pub, unused_must_use, clippy::all)]
@@ -54,7 +55,7 @@ pub mod verifier;
 // Re-export main types for convenience.
 pub use config::{NetworkSetting, ProverConfig, ProverMode, SessionOptions, VerifierConfig};
 pub use error::{Result, SdkError};
-pub use handler::compute_reveal;
+pub use handler::{compute_reveal, compute_reveal_with_server_identity};
 pub use io::{HyperIo, Io};
 pub use prover::SdkProver;
 pub use types::{
@@ -63,3 +64,33 @@ pub use types::{
     Reveal, RevealOutput, TlsVersion, Transcript, TranscriptLength, VerifierOutput,
 };
 pub use verifier::SdkVerifier;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const REQUEST: &[u8] = b"GET / HTTP/1.1\r\nHost: example.com\r\n\r\n";
+    const RESPONSE: &[u8] = b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n";
+
+    #[test]
+    fn reexports_compute_reveal_and_identity_control() {
+        let revealed = compute_reveal(REQUEST, RESPONSE, &[]).unwrap();
+        assert!(revealed.reveal.server_identity);
+
+        let hidden = compute_reveal_with_server_identity(REQUEST, RESPONSE, &[], false).unwrap();
+        assert!(!hidden.reveal.server_identity);
+    }
+
+    #[test]
+    fn reexported_types_are_accessible() {
+        assert_eq!(ProverMode::default(), ProverMode::Mpc);
+        assert_eq!(NetworkSetting::default(), NetworkSetting::Latency);
+        let reveal = Reveal::new().server_identity(false);
+        assert!(!reveal.server_identity);
+        let _ = TlsVersion::V1_2;
+        let _ = HashAlgorithm::Blake3;
+        let _ = HandlerType::Sent;
+        let _ = HandlerPart::All;
+        let _ = HandlerAction::Reveal;
+    }
+}

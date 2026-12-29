@@ -6132,6 +6132,7 @@ version = "0.1.0-beta.2-pre"
 dependencies = [
  "aes 0.8.4",
  "aes-gcm",
+ "bincode",
  "ctr 0.9.2",
  "futures",
  "futures-plex",
@@ -6250,6 +6251,7 @@ dependencies = [
  "rand_chacha 0.10.0",
  "rand_core 0.10.1",
  "rangeset 0.4.1 (registry+https://github.com/rust-lang/crates.io-index)",
+ "ring",
  "rs_merkle",
  "rstest",
  "rustls-pki-types",
@@ -6476,6 +6478,7 @@ version = "0.1.0-beta.2-pre"
 dependencies = [
  "aes-gcm",
  "async-trait",
+ "bincode",
  "derive_builder 0.12.0",
  "futures",
  "ghash 0.5.1",
@@ -6488,6 +6491,7 @@ dependencies = [
  "mpz-ot",
  "mpz-share-conversion",
  "mpz-vm-core",
+ "opaque-debug",
  "p256",
  "pin-project-lite",
  "rand 0.10.4",

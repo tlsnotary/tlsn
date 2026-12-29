@@ -27,7 +27,7 @@ use tls_core::{
 };
 use tlsn_core::{
     connection::{CertBinding, CertBindingV1_2, ServerSignature, TlsVersion},
-    transcript::TlsTranscript,
+    transcript::{ServerFinishedTranscriptHash, Tls12HandshakeTranscript, TlsTranscript},
     webpki::CertificateDer,
 };
 use tracing::{debug, instrument};
@@ -43,6 +43,12 @@ pub(super) struct Tls12Session {
     pub(super) sf_vd: Option<[u8; 12]>,
     pub(super) time: u64,
     pub(super) hs: HandshakeData,
+    /// Canonical TLS 1.2 handshake transcript hashed for the server Finished
+    /// message (`ClientHello..client Finished`), handed over by the client
+    /// before close. `None` if the connection closed before it was captured.
+    pub(super) sf_transcript: Option<Vec<u8>>,
+    /// Hash of the server Finished handshake transcript.
+    pub(super) sf_hash: Option<ServerFinishedTranscriptHash>,
 }
 
 impl MpcTlsLeader {
@@ -214,9 +220,19 @@ impl MpcTlsLeader {
             sf_vd: None,
             time,
             hs,
+            sf_transcript: None,
+            sf_hash: None,
         });
 
         Ok(())
+    }
+
+    /// Stores the raw TLS 1.2 handshake transcript hashed for the server
+    /// Finished message (`ClientHello..client Finished`).
+    pub(crate) fn set_tls12_sf_transcript(&mut self, transcript: Vec<u8>) {
+        if let State::Active12(session) = &mut self.state {
+            session.sf_transcript = Some(transcript);
+        }
     }
 }
 
@@ -270,6 +286,8 @@ impl Tls12Session {
         let hash: [u8; 32] = hash
             .try_into()
             .map_err(|_| MpcTlsError::hs("server finished handshake hash is not 32 bytes"))?;
+
+        self.sf_hash = Some(ServerFinishedTranscriptHash::new(hash));
 
         self.core
             .ctx
@@ -331,7 +349,15 @@ impl Tls12Session {
     #[instrument(name = "close_connection_tls12", level = "debug", skip_all, err)]
     pub(super) async fn close(
         self,
-    ) -> Result<(Context, crate::record_layer::RecordLayer, TlsTranscript), MpcTlsError> {
+    ) -> Result<
+        (
+            Context,
+            crate::record_layer::RecordLayer,
+            TlsTranscript,
+            Option<Tls12HandshakeTranscript>,
+        ),
+        MpcTlsError,
+    > {
         let Tls12Session {
             core:
                 MpcCore {
@@ -345,8 +371,14 @@ impl Tls12Session {
             sf_vd,
             time,
             hs,
+            sf_transcript,
+            sf_hash,
             ..
         } = self;
+
+        let tls12_handshake_transcript = sf_transcript.map(Tls12HandshakeTranscript::new);
+
+        let sf_hash = sf_hash.ok_or(MpcTlsError::state("server finished hash not set"))?;
 
         debug!("closing connection");
 
@@ -400,6 +432,7 @@ impl Tls12Session {
             .server_signature(server_signature)
             .server_cert_chain(server_cert_chain)
             .certificate_binding(binding)
+            .server_finished_transcript_hash(sf_hash)
             .records_sent(sent_records)
             .records_recv(recv_records)
             .build()
@@ -407,6 +440,96 @@ impl Tls12Session {
 
         verify_transcript(&transcript, cf_vd, sf_vd)?;
 
-        Ok((ctx, record_layer, transcript))
+        Ok((ctx, record_layer, transcript, tls12_handshake_transcript))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Config;
+    use mpz_common::context::test_st_context;
+    use mpz_core::Block;
+    use mpz_ideal_vm::IdealVm;
+    use mpz_ot::ideal::rcot::ideal_rcot;
+    use mpz_ot::rcot::shared::{SharedRCOTReceiver, SharedRCOTSender};
+    use rand::SeedableRng;
+    use rand::rngs::StdRng;
+    use std::sync::Arc;
+    use tls_core::cert::ServerCertDetails;
+    use tls_core::ke::ServerKxDetails;
+    use tls_core::msgs::enums::{NamedGroup, SignatureScheme};
+    use tls_core::msgs::handshake::{DigitallySignedStruct, Random};
+    use tokio::sync::Mutex;
+
+    fn make_leader() -> MpcTlsLeader {
+        let config = Config::builder()
+            .max_sent(0)
+            .max_recv_online(0)
+            .max_recv(0)
+            .build()
+            .unwrap();
+        let (ctx, _) = test_st_context(1024);
+        let mut rng = StdRng::seed_from_u64(9);
+        let (send, recv) = ideal_rcot(Block::random(&mut rng), Block::random(&mut rng));
+        let vm: crate::Vm = Arc::new(Mutex::new(IdealVm::new()));
+        MpcTlsLeader::new(
+            config,
+            ctx,
+            vm,
+            SharedRCOTSender::new(send),
+            SharedRCOTReceiver::new(recv),
+        )
+    }
+
+    fn dummy_handshake_data() -> HandshakeData {
+        HandshakeData {
+            server_random: Random([0; 32]),
+            server_key: PublicKey::new(NamedGroup::secp256r1, &[0x04; 65]),
+            server_cert_details: ServerCertDetails::new(vec![], vec![], None),
+            server_kx_details: ServerKxDetails::new(
+                vec![],
+                DigitallySignedStruct::new(SignatureScheme::RSA_PKCS1_SHA256, vec![]),
+            ),
+        }
+    }
+
+    #[tokio::test]
+    async fn tls12_transitions_require_ready_state() {
+        let mut leader = make_leader();
+        leader.set_tls12_sf_transcript(vec![1, 2, 3]);
+        assert!(leader.finish().is_none());
+
+        let err = leader
+            .begin_key_exchange([0; 32], PublicKey::new(NamedGroup::secp256r1, &[0x04; 65]))
+            .await
+            .unwrap_err();
+        assert!(
+            err.to_string()
+                .contains("must be in ready state to begin key exchange")
+        );
+
+        let err = leader
+            .prepare_encryption(dummy_handshake_data())
+            .await
+            .unwrap_err();
+        assert!(
+            err.to_string()
+                .contains("must be in ready state to prepare encryption")
+        );
+        assert!(leader.finish().is_none());
+    }
+
+    #[tokio::test]
+    async fn tls12_begin_key_exchange_rejects_unsupported_group() {
+        let mut leader = make_leader();
+        let err = leader
+            .begin_key_exchange([0; 32], PublicKey::new(NamedGroup::secp521r1, &[0x04; 133]))
+            .await
+            .unwrap_err();
+        assert!(
+            err.to_string()
+                .contains("unsupported server public key group")
+        );
     }
 }

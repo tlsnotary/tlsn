@@ -19,12 +19,13 @@ use crate::{
     connection::{
         CertBinding, CertBindingV1_3, ServerSignature, SignatureAlgorithm, SignatureScheme13,
     },
+    tls13::Tls13HandshakeRaw,
     webpki::CertificateDer,
 };
 
 use super::super::{
-    ContentType, Record, Tls13RecordMeta, Tls13Transcript, TlsTranscript, TlsTranscriptBody,
-    TlsTranscriptBuilder, TlsTranscriptError,
+    ContentType, Record, Tls13HandshakeTranscript, Tls13RecordMeta, Tls13Transcript, TlsTranscript,
+    TlsTranscriptBody, TlsTranscriptBuilder, TlsTranscriptError,
     tls13_crypto::{decrypt_record, decrypt_record_inner, finished_key, traffic_keys, verify_data},
 };
 use super::common::{
@@ -57,6 +58,10 @@ struct Handshake13Output {
     h2: [u8; 32],
     /// `h3 = H(ClientHello..server Finished)` — the `set_sf_hash` input.
     h3: [u8; 32],
+    /// Canonical plaintext handshake transcript (`ClientHello..server Finished`).
+    handshake_transcript: Vec<u8>,
+    /// Raw TLS 1.3 handshake evidence for server identity disclosure.
+    handshake_raw: Tls13HandshakeRaw,
 }
 
 /// Validates TLS 1.3 application-epoch records. Each direction starts a new
@@ -89,14 +94,27 @@ impl<'a> TlsTranscriptBuilder<'a> {
         time: u64,
         sent_raw: Option<Vec<OpaqueMessage>>,
         recv_raw: Option<Vec<OpaqueMessage>>,
-    ) -> Result<TlsTranscript, TlsTranscriptError> {
+    ) -> Result<
+        (
+            TlsTranscript,
+            Option<Tls13HandshakeTranscript>,
+            Option<Tls13HandshakeRaw>,
+        ),
+        TlsTranscriptError,
+    > {
         let client_sni = extract_client_sni(sent_raw.as_deref())?;
         let mut tls13_sh_hash = None;
         let mut tls13_sf_hash = None;
+        let mut tls13_handshake_transcript = None;
+        let mut tls13_handshake_raw = None;
         let (sent, recv) = if let (Some(sent_raw), Some(recv_raw), Some((c_hs, s_hs))) =
             (&sent_raw, &recv_raw, self.handshake_secrets)
         {
             let out = self.parse_handshake_components_v1_3(sent_raw, recv_raw, &c_hs, &s_hs)?;
+            tls13_handshake_transcript = Some(Tls13HandshakeTranscript::new(
+                out.handshake_transcript.clone(),
+            ));
+            tls13_handshake_raw = Some(out.handshake_raw);
             // `h2`/`h3` feed the ZK key schedule's `set_sh_hash`/`set_sf_hash`
             // in the proxy finalize flow.
             tls13_sh_hash = Some(out.h2);
@@ -166,19 +184,23 @@ impl<'a> TlsTranscriptBuilder<'a> {
             .certificate_binding
             .ok_or_else(|| TlsTranscriptError::missing("certificate binding"))?;
 
-        Ok(TlsTranscript {
-            time,
-            server_signature: self.server_signature,
-            server_cert_chain: self.server_cert_chain,
-            client_sni,
-            sent,
-            recv,
-            body: TlsTranscriptBody::Tls13(Tls13Transcript {
-                certificate_binding,
-                sh_hash: tls13_sh_hash,
-                sf_hash: tls13_sf_hash,
-            }),
-        })
+        Ok((
+            TlsTranscript {
+                time,
+                server_signature: self.server_signature,
+                server_cert_chain: self.server_cert_chain,
+                client_sni,
+                sent,
+                recv,
+                body: TlsTranscriptBody::Tls13(Tls13Transcript {
+                    certificate_binding,
+                    sh_hash: tls13_sh_hash,
+                    sf_hash: tls13_sf_hash,
+                }),
+            },
+            tls13_handshake_transcript,
+            tls13_handshake_raw,
+        ))
     }
 
     /// Decrypts and verifies the TLS 1.3 handshake flight in the clear and
@@ -245,7 +267,8 @@ impl<'a> TlsTranscriptBuilder<'a> {
         let (s_key, s_iv) = traffic_keys(s_hs);
         let mut server_stream = Vec::new();
         let mut server_seq = 0u64;
-        let mut recv_idx = skip_ccs(recv_records, recv_hs_end);
+        let flight_start = skip_ccs(recv_records, recv_hs_end);
+        let mut recv_idx = flight_start;
         let mut flight_scan = 0usize;
         loop {
             let record = recv_records.get(recv_idx).ok_or_else(|| {
@@ -440,11 +463,36 @@ impl<'a> TlsTranscriptBuilder<'a> {
             self.certificate_binding = Some(binding);
         }
 
+        let handshake_transcript = [
+            ch_bytes.as_slice(),
+            sh_bytes.as_slice(),
+            &server_stream[..finished_end],
+        ]
+        .concat();
+
+        let encode_records = |records: &[OpaqueMessage]| -> Vec<u8> {
+            let mut bytes = Vec::new();
+            for record in records {
+                bytes.extend_from_slice(&record.clone().encode());
+            }
+            bytes
+        };
+        let handshake_raw = Tls13HandshakeRaw::new(
+            encode_records(&sent_records[..sent_app_start]),
+            encode_records(&recv_records[..recv_hs_end]),
+            recv_records[flight_start..recv_app_start]
+                .iter()
+                .map(|record| record.clone().encode())
+                .collect(),
+        );
+
         Ok(Handshake13Output {
             sent_app_start,
             recv_app_start,
             h2,
             h3,
+            handshake_transcript,
+            handshake_raw,
         })
     }
 }
@@ -726,6 +774,91 @@ mod tests {
         let expected_sent: Vec<u8> = (0u8..=0x31).collect();
         assert_eq!(app.sent(), expected_sent.as_slice());
         assert!(app.received().is_empty());
+    }
+
+    #[test]
+    fn test_tls13_handshake_transcript_disclosure() {
+        let w = rfc8448_wire();
+
+        let (transcript, handshake_transcript) = TlsTranscript::builder()
+            .time(0)
+            .tls_sent(&w.tls_sent)
+            .tls_recv(&w.tls_recv)
+            .handshake_secrets(w.c_hs, w.s_hs)
+            .tls13_app_secrets(
+                rfc8448::hex_arr::<32>(rfc8448::C_AP),
+                rfc8448::hex_arr::<32>(rfc8448::S_AP),
+            )
+            .build_with_handshake_transcript()
+            .unwrap();
+
+        let handshake_transcript = handshake_transcript.expect("TLS 1.3 transcript is available");
+        let expected_hash = transcript.tls13_sf_hash().unwrap();
+        assert_eq!(handshake_transcript.server_finished_hash(), expected_hash);
+    }
+
+    #[test]
+    fn test_tls13_builder_exposes_handshake_evidence() {
+        use crate::{
+            tls13::{Tls13HandshakeEvidence, Tls13KeyExchangeBinding},
+            transcript::tls13_flight_commitment,
+        };
+
+        let w = rfc8448_wire();
+        let (transcript, handshake_transcript, handshake_raw) = TlsTranscript::builder()
+            .time(0)
+            .tls_sent(&w.tls_sent)
+            .tls_recv(&w.tls_recv)
+            .handshake_secrets(w.c_hs, w.s_hs)
+            .tls13_app_secrets(
+                rfc8448::hex_arr::<32>(rfc8448::C_AP),
+                rfc8448::hex_arr::<32>(rfc8448::S_AP),
+            )
+            .build_with_tls13_evidence()
+            .unwrap();
+
+        let handshake_transcript = handshake_transcript.expect("transcript is available");
+        let raw = handshake_raw.expect("raw handshake evidence is available");
+        let expected_hash = transcript.tls13_sf_hash().unwrap();
+        assert_eq!(handshake_transcript.server_finished_hash(), expected_hash);
+
+        // Raw evidence excludes application-epoch records and separates the
+        // plaintext ServerHello from the encrypted server flight.
+        let ch = rfc8448::record(0x16, &rfc8448::hex(rfc8448::CLIENT_HELLO_MSG));
+        let sh = rfc8448::record(0x16, &rfc8448::hex(rfc8448::SERVER_HELLO_MSG));
+        let flight = rfc8448::record(0x17, &rfc8448::hex(rfc8448::SERVER_FLIGHT_RECORD));
+        let client_fin = rfc8448::record(0x17, &rfc8448::hex(rfc8448::CLIENT_FINISHED_RECORD));
+        assert_eq!(raw.sent(), [ch, client_fin].concat().as_slice());
+        assert_eq!(raw.server_hello(), sh.as_slice());
+        assert_eq!(raw.flight(), &[flight]);
+        assert_eq!(
+            raw.flight_commitment(),
+            tls13_flight_commitment(raw.flight())
+        );
+
+        // The extracted raw evidence is sufficient for the shared verification
+        // seam to reconstruct the same transcript and identity binding.
+        let binding = Tls13KeyExchangeBinding::from_raw(raw.sent(), raw.server_hello()).unwrap();
+        let verified = Tls13HandshakeEvidence {
+            time: 0,
+            sent: raw.sent(),
+            server_hello: raw.server_hello(),
+            flight: raw.flight(),
+            key_exchange_binding: &binding,
+            c_hs: w.c_hs,
+            s_hs: w.s_hs,
+            expected_sh_hash: transcript.tls13_sh_hash().unwrap(),
+            expected_sf_hash: expected_hash,
+            expected_flight_commitment: raw.flight_commitment(),
+            records_sent: &[],
+            records_recv: &[],
+        }
+        .verify()
+        .unwrap();
+        assert_eq!(
+            verified.transcript().certificate_binding(),
+            transcript.certificate_binding()
+        );
     }
 
     #[test]

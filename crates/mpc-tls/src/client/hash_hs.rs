@@ -59,12 +59,11 @@ impl HandshakeHashBuffer {
     pub(crate) fn start_hash(self, alg: &'static HashAlgorithm) -> HandshakeHash {
         let mut ctx = digest::Context::new(map_algorithm(alg));
         ctx.update(&self.buffer);
+        let client_auth = self.client_auth_enabled.then(|| self.buffer.clone());
         HandshakeHash {
             ctx,
-            client_auth: match self.client_auth_enabled {
-                true => Some(self.buffer),
-                false => None,
-            },
+            client_auth,
+            transcript: self.buffer,
         }
     }
 }
@@ -82,6 +81,10 @@ pub(crate) struct HandshakeHash {
 
     /// buffer for client-auth.
     client_auth: Option<Vec<u8>>,
+
+    /// Raw encoded handshake messages hashed so far. Retained regardless of
+    /// client auth so the TLS 1.2 server Finished transcript can be retrieved.
+    transcript: Vec<u8>,
 }
 
 impl HandshakeHash {
@@ -103,6 +106,7 @@ impl HandshakeHash {
     /// Hash or buffer a byte slice.
     fn update_raw(&mut self, buf: &[u8]) -> &mut Self {
         self.ctx.update(buf);
+        self.transcript.extend_from_slice(buf);
 
         if let Some(buffer) = &mut self.client_auth {
             buffer.extend_from_slice(buf);
@@ -133,6 +137,11 @@ impl HandshakeHash {
     pub(crate) fn take_handshake_buf(&mut self) -> Option<Vec<u8>> {
         self.client_auth.take()
     }
+
+    /// Takes the raw handshake transcript hashed so far, leaving it empty.
+    pub(crate) fn take_transcript(&mut self) -> Vec<u8> {
+        std::mem::take(&mut self.transcript)
+    }
 }
 
 #[cfg(test)]
@@ -154,6 +163,17 @@ mod test {
         assert_eq!(h[1], 0x6a);
         assert_eq!(h[2], 0x18);
         assert_eq!(h[3], 0x5c);
+    }
+
+    #[test]
+    fn retains_raw_transcript_without_client_auth() {
+        let mut hhb = HandshakeHashBuffer::new();
+        hhb.update_raw(b"hello");
+        let mut hh = hhb.start_hash(&HashAlgorithm::SHA256);
+        assert!(hh.client_auth.is_none());
+        hh.update_raw(b"world");
+        assert_eq!(hh.take_transcript(), b"helloworld".to_vec());
+        assert!(hh.take_transcript().is_empty());
     }
 
     #[test]
@@ -194,5 +214,35 @@ mod test {
         assert_eq!(h[1], 0x6a);
         assert_eq!(h[2], 0x18);
         assert_eq!(h[3], 0x5c);
+    }
+
+    #[test]
+    fn transcript_retained_with_and_after_abandoned_client_auth() {
+        let mut hhb = HandshakeHashBuffer::new();
+        hhb.set_client_auth_enabled();
+        hhb.update_raw(b"hello");
+        let mut hh = hhb.start_hash(&HashAlgorithm::SHA256);
+        hh.update_raw(b"world");
+
+        // Taking the client-auth buffer must not consume the full transcript.
+        assert_eq!(hh.take_handshake_buf(), Some(b"helloworld".to_vec()));
+        assert_eq!(hh.take_transcript(), b"helloworld".to_vec());
+        assert!(hh.take_transcript().is_empty());
+
+        hh.update_raw(b"again");
+        hh.abandon_client_auth();
+        hh.update_raw(b"done");
+        assert!(hh.client_auth.is_none());
+        assert_eq!(hh.take_transcript(), b"againdone".to_vec());
+    }
+
+    #[test]
+    fn start_hash_discards_initial_buffer_for_transcript_taking() {
+        let mut hhb = HandshakeHashBuffer::new();
+        hhb.update_raw(b"prefix");
+        let mut hh = hhb.start_hash(&HashAlgorithm::SHA256);
+        hh.update_raw(b"suffix");
+        assert_eq!(hh.take_transcript(), b"prefixsuffix".to_vec());
+        assert!(hh.take_handshake_buf().is_none());
     }
 }

@@ -6,9 +6,9 @@
 //!   ([`KeySchedule13`](hmac_sha256::KeySchedule13));
 //! * the prover alone learns `c_hs`/`s_hs`, finishes the handshake locally
 //!   using this module's [`RecordProtection13`], and sends its Finished;
-//! * the verifier stays blind until finalization, where the flight and secrets
-//!   are handed to [`tlsn_core::transcript::TlsTranscriptBuilder`], which
-//!   re-decrypts and authenticates the handshake in the clear.
+//! * the verifier keeps the flight commitment and DEAP-derived handshake
+//!   secrets in a [`PendingTls13Transcript`]; the flight is disclosed and
+//!   authenticated later with the server identity proof.
 //!
 //! Only the application epoch runs through the MPC record layer. Its keys are
 //! exposed to `tlsn` through [`SessionKeys13`].
@@ -23,16 +23,30 @@ use mpz_memory_core::{
 use mpz_vm_core::{CallableExt, Vm};
 use tls_core::msgs::{
     base::Payload,
-    codec::Reader,
-    enums::{ContentType, HandshakeType, NamedGroup, ProtocolVersion},
-    handshake::{ClientExtension, HandshakeMessagePayload, HandshakePayload, HasServerExtensions},
-    message::{OpaqueMessage, PlainMessage},
+    enums::{ContentType, HandshakeType, ProtocolVersion},
+    message::PlainMessage,
 };
-use tlsn_core::transcript::{
-    TlsTranscriptError, decrypt_record, finished_key, seal_record_inner, traffic_keys, verify_data,
+#[cfg(test)]
+use tls_core::msgs::{
+    codec::Reader,
+    enums::NamedGroup,
+    handshake::{ClientExtension, HandshakeMessagePayload, HandshakePayload, HasServerExtensions},
+    message::OpaqueMessage,
+};
+pub use tlsn_core::tls13::Tls13HandshakeRaw;
+use tlsn_core::{
+    connection::TlsVersion,
+    tls13::Tls13KeyExchangeBinding,
+    transcript::{
+        Record, TlsTranscript, TlsTranscriptError, decrypt_record, finished_key, seal_record_inner,
+        traffic_keys, verify_data,
+    },
 };
 
-use crate::{Config, MpcTlsError, SessionKeysVersion, record_layer::RecordLayer};
+use crate::{
+    Config, MpcTlsError, SessionKeysVersion, config::named_group_from_curve, msg::ServerHello,
+    record_layer::RecordLayer,
+};
 
 /// TLS 1.3 application-epoch session keys.
 ///
@@ -56,13 +70,15 @@ pub struct SessionKeys13 {
 ///
 /// These are one-way descendants of the handshake secret: learning them does
 /// not reveal the master secret or the application traffic keys.
-#[derive(Debug, Clone, Copy)]
+#[derive(Clone, Copy)]
 pub struct HandshakeTrafficSecrets {
     /// `c_hs`: client handshake traffic secret.
     pub client: [u8; 32],
     /// `s_hs`: server handshake traffic secret.
     pub server: [u8; 32],
 }
+
+opaque_debug::implement!(HandshakeTrafficSecrets);
 
 impl HandshakeTrafficSecrets {
     /// Computes the client Finished `verify_data` over `transcript_hash`.
@@ -73,6 +89,149 @@ impl HandshakeTrafficSecrets {
     /// Computes the server Finished `verify_data` over `transcript_hash`.
     pub fn server_finished(&self, transcript_hash: &[u8; 32]) -> [u8; 32] {
         verify_data(&finished_key(&self.server), transcript_hash)
+    }
+}
+
+/// Verifier-side TLS 1.3 session state after the commitment phase.
+///
+/// The encrypted server handshake flight is deliberately not part of the
+/// session close; the verifier keeps the transcript hashes, app records and
+/// DEAP-derived handshake keys here until the prover discloses the flight with
+/// its server identity proof.
+#[derive(Clone)]
+pub struct PendingTls13Transcript {
+    pub(crate) time: u64,
+    pub(crate) expected_server_hello: ServerHello,
+    pub(crate) joint_client_key: KePublicKey,
+    pub(crate) records_sent: Vec<Record>,
+    pub(crate) records_recv: Vec<Record>,
+    pub(crate) c_hs: [u8; 32],
+    pub(crate) s_hs: [u8; 32],
+    pub(crate) sh_hash: [u8; 32],
+    pub(crate) sf_hash: [u8; 32],
+    pub(crate) flight_commitment: [u8; 32],
+}
+
+opaque_debug::implement!(PendingTls13Transcript);
+
+impl PendingTls13Transcript {
+    /// Returns the TLS version (always TLS 1.3).
+    pub fn version(&self) -> TlsVersion {
+        TlsVersion::V1_3
+    }
+
+    /// Returns the connection start time.
+    pub fn time(&self) -> u64 {
+        self.time
+    }
+
+    /// Returns the committed application-epoch records sent by the client.
+    pub fn sent(&self) -> &[Record] {
+        &self.records_sent
+    }
+
+    /// Returns the committed application-epoch records received from the server.
+    pub fn recv(&self) -> &[Record] {
+        &self.records_recv
+    }
+
+    /// Returns the commitment to the raw encrypted server handshake flight.
+    pub fn flight_commitment(&self) -> [u8; 32] {
+        self.flight_commitment
+    }
+
+    /// Returns `h2 = H(ClientHello..ServerHello)`, the transcript hash used
+    /// for the handshake traffic-secret derivation.
+    pub fn server_hello_transcript_hash(&self) -> [u8; 32] {
+        self.sh_hash
+    }
+
+    /// Returns `h3 = H(ClientHello..server Finished)`, the transcript hash
+    /// attested by the TLS 1.3 key schedule.
+    pub fn server_finished_transcript_hash(&self) -> [u8; 32] {
+        self.sf_hash
+    }
+
+    /// Returns the client handshake traffic secret.
+    pub fn client_handshake_traffic_secret(&self) -> [u8; 32] {
+        self.c_hs
+    }
+
+    /// Returns the server handshake traffic secret.
+    pub fn server_handshake_traffic_secret(&self) -> [u8; 32] {
+        self.s_hs
+    }
+
+    /// Returns the expected key-exchange binding for the disclosed hellos.
+    pub fn key_exchange_binding(&self) -> Tls13KeyExchangeBinding {
+        let joint_client_key = tls_core::key::PublicKey::new(
+            named_group_from_curve(self.joint_client_key.curve()),
+            self.joint_client_key.sec1(),
+        );
+        Tls13KeyExchangeBinding::new(
+            self.expected_server_hello.random,
+            self.expected_server_hello.key.clone(),
+            joint_client_key,
+        )
+    }
+
+    /// Opens the deferred handshake evidence and builds the complete
+    /// transcript.
+    ///
+    /// Checks the raw encrypted server flight against the stored commitment,
+    /// verifies that the disclosed ClientHello/ServerHello match the key
+    /// exchange inputs, then decrypts and verifies the handshake,
+    /// CertificateVerify and Finished using the verifier's stored
+    /// DEAP-derived handshake traffic secrets. The resulting transcript's
+    /// `h2`/`h3` must match the values used in the key schedule.
+    pub fn open(
+        self,
+        sent: &[u8],
+        server_hello: &[u8],
+        flight: &[Vec<u8>],
+    ) -> Result<TlsTranscript, MpcTlsError> {
+        let key_exchange_binding = self.key_exchange_binding();
+        let verified = tlsn_core::tls13::Tls13HandshakeEvidence {
+            time: self.time,
+            sent,
+            server_hello,
+            flight,
+            key_exchange_binding: &key_exchange_binding,
+            c_hs: self.c_hs,
+            s_hs: self.s_hs,
+            expected_sh_hash: self.sh_hash,
+            expected_sf_hash: self.sf_hash,
+            expected_flight_commitment: self.flight_commitment,
+            records_sent: &self.records_sent,
+            records_recv: &self.records_recv,
+        }
+        .verify()
+        .map_err(|err| match err {
+            tlsn_core::tls13::Tls13HandshakeVerificationError::FlightCommitmentMismatch => {
+                MpcTlsError::peer("TLS 1.3 server flight does not match the commitment")
+            }
+            tlsn_core::tls13::Tls13HandshakeVerificationError::ServerHelloKeyExchangeMismatch => {
+                MpcTlsError::peer(
+                    "TLS 1.3 ServerHello in the transcript does not match the key exchange",
+                )
+            }
+            tlsn_core::tls13::Tls13HandshakeVerificationError::ClientHelloKeyExchangeMismatch => {
+                MpcTlsError::peer(
+                    "TLS 1.3 ClientHello key share does not match the joint client key",
+                )
+            }
+            tlsn_core::tls13::Tls13HandshakeVerificationError::InvalidHandshake(err) => {
+                MpcTlsError::other(err)
+            }
+            tlsn_core::tls13::Tls13HandshakeVerificationError::ShHashMismatch => {
+                MpcTlsError::peer("TLS 1.3 transcript hash h2 does not match the key schedule")
+            }
+            tlsn_core::tls13::Tls13HandshakeVerificationError::SfHashMismatch => {
+                MpcTlsError::peer("TLS 1.3 transcript hash h3 does not match the key schedule")
+            }
+        })?;
+
+        Ok(verified.into_transcript())
     }
 }
 
@@ -176,6 +335,7 @@ pub(crate) fn contains_server_finished(messages: &[PlainMessage]) -> bool {
 }
 
 /// Parses the first plaintext handshake message from raw TLS records.
+#[cfg(test)]
 fn parse_leading_handshake(raw: &[u8], what: &str) -> Result<HandshakeMessagePayload, MpcTlsError> {
     let mut reader = Reader::init(raw);
     let mut handshake_bytes = Vec::new();
@@ -205,6 +365,7 @@ fn parse_leading_handshake(raw: &[u8], what: &str) -> Result<HandshakeMessagePay
 }
 
 /// Parses the plaintext ServerHello from its raw wire records.
+#[cfg(test)]
 pub(crate) fn parse_server_hello(raw: &[u8]) -> Result<crate::msg::ServerHello, MpcTlsError> {
     let message = parse_leading_handshake(raw, "ServerHello")?;
     let HandshakePayload::ServerHello(hello) = message.payload else {
@@ -228,6 +389,7 @@ pub(crate) fn parse_server_hello(raw: &[u8]) -> Result<crate::msg::ServerHello, 
 }
 
 /// Extracts the ClientHello key share for `group` from its raw wire records.
+#[cfg(test)]
 pub(crate) fn parse_client_hello_key_share(
     raw: &[u8],
     group: NamedGroup,
@@ -272,18 +434,7 @@ pub(crate) fn parse_client_hello_key_share(
 /// The domain separator and per-record length prefixes make the commitment
 /// unambiguous about record boundaries.
 pub(crate) fn flight_commitment(records: &[Vec<u8>]) -> [u8; 32] {
-    let mut ctx = ring::digest::Context::new(&ring::digest::SHA256);
-    ctx.update(b"tlsn tls13 handshake flight");
-
-    for record in records {
-        ctx.update(&(record.len() as u32).to_be_bytes());
-        ctx.update(record);
-    }
-
-    ctx.finish()
-        .as_ref()
-        .try_into()
-        .expect("SHA-256 digest is 32 bytes")
+    tlsn_core::transcript::tls13_flight_commitment(records)
 }
 
 /// Local (non-MPC) record protection for one TLS 1.3 handshake direction.
@@ -935,5 +1086,253 @@ mod tests {
         let raw = wire_record(ContentType::Handshake, ProtocolVersion::TLSv1_2, &trailing);
         let err = parse_client_hello_key_share(&raw, NamedGroup::secp256r1).unwrap_err();
         assert!(err.to_string().contains("trailing bytes"));
+    }
+
+    fn sha256(data: &[u8]) -> [u8; 32] {
+        ring::digest::digest(&ring::digest::SHA256, data)
+            .as_ref()
+            .try_into()
+            .unwrap()
+    }
+
+    struct PendingFixture {
+        pending: PendingTls13Transcript,
+        sent: Vec<u8>,
+        server_hello: Vec<u8>,
+        flight: Vec<Vec<u8>>,
+    }
+
+    fn pending_fixture() -> PendingFixture {
+        let c_hs = [0x44; 32];
+        let s_hs = [0x55; 32];
+        let key = vec![0x04; 65];
+
+        let sh_extensions = || {
+            vec![
+                ServerExtension::SupportedVersions(ProtocolVersion::TLSv1_3),
+                ServerExtension::KeyShare(key_share(NamedGroup::secp256r1, &key)),
+            ]
+        };
+        let sh_record = handshake_record(&server_hello_message(sh_extensions()));
+        let ch_record = handshake_record(&client_hello_message(vec![ClientExtension::KeyShare(
+            vec![key_share(NamedGroup::secp256r1, &key)],
+        )]));
+
+        let ch_bytes = client_hello_message(vec![ClientExtension::KeyShare(vec![key_share(
+            NamedGroup::secp256r1,
+            &key,
+        )])])
+        .get_encoding();
+        let sh_bytes = server_hello_message(sh_extensions()).get_encoding();
+
+        let ee = HandshakeMessagePayload {
+            typ: HandshakeType::EncryptedExtensions,
+            payload: HandshakePayload::EncryptedExtensions(
+                tls_core::msgs::handshake::EncryptedExtensions::default(),
+            ),
+        };
+        let cert = HandshakeMessagePayload {
+            typ: HandshakeType::Certificate,
+            payload: HandshakePayload::CertificateTLS13(
+                tls_core::msgs::handshake::CertificatePayloadTLS13::new(vec![
+                    tls_core::msgs::handshake::CertificateEntry::new(tls_core::key::Certificate(
+                        vec![0x30, 0x82, 0x01, 0x00],
+                    )),
+                ]),
+            ),
+        };
+        let cv = HandshakeMessagePayload {
+            typ: HandshakeType::CertificateVerify,
+            payload: HandshakePayload::CertificateVerify(
+                tls_core::msgs::handshake::DigitallySignedStruct::new(
+                    tls_core::msgs::enums::SignatureScheme::RSA_PSS_SHA256,
+                    vec![0xaa; 4],
+                ),
+            ),
+        };
+        let ee_bytes = ee.get_encoding();
+        let cert_bytes = cert.get_encoding();
+        let cv_bytes = cv.get_encoding();
+
+        let mut before_finished = Vec::new();
+        before_finished.extend_from_slice(&ch_bytes);
+        before_finished.extend_from_slice(&sh_bytes);
+        before_finished.extend_from_slice(&ee_bytes);
+        before_finished.extend_from_slice(&cert_bytes);
+        before_finished.extend_from_slice(&cv_bytes);
+        let server_vd = verify_data(&finished_key(&s_hs), &sha256(&before_finished));
+        let finished = HandshakeMessagePayload {
+            typ: HandshakeType::Finished,
+            payload: HandshakePayload::Finished(Payload::new(server_vd.to_vec())),
+        };
+        let finished_bytes = finished.get_encoding();
+
+        let mut server_stream = Vec::new();
+        server_stream.extend_from_slice(&ee_bytes);
+        server_stream.extend_from_slice(&cert_bytes);
+        server_stream.extend_from_slice(&cv_bytes);
+        server_stream.extend_from_slice(&finished_bytes);
+
+        let mut sealer = RecordProtection13::from_secret(&s_hs);
+        let body = sealer.seal(ContentType::Handshake.get_u8(), &server_stream);
+        let flight = vec![wire_record(
+            ContentType::ApplicationData,
+            ProtocolVersion::TLSv1_2,
+            &body,
+        )];
+
+        let mut canonical = Vec::new();
+        canonical.extend_from_slice(&ch_bytes);
+        canonical.extend_from_slice(&sh_bytes);
+        canonical.extend_from_slice(&server_stream);
+        let h3 = sha256(&canonical);
+
+        let client_vd = verify_data(&finished_key(&c_hs), &h3);
+        let client_finished = HandshakeMessagePayload {
+            typ: HandshakeType::Finished,
+            payload: HandshakePayload::Finished(Payload::new(client_vd.to_vec())),
+        };
+        let mut c_sealer = RecordProtection13::from_secret(&c_hs);
+        let client_body = c_sealer.seal(
+            ContentType::Handshake.get_u8(),
+            &client_finished.get_encoding(),
+        );
+        let client_record = wire_record(
+            ContentType::ApplicationData,
+            ProtocolVersion::TLSv1_2,
+            &client_body,
+        );
+        let mut sent = ch_record;
+        sent.extend_from_slice(&client_record);
+
+        let sh_hash = sha256(&[ch_bytes.as_slice(), sh_bytes.as_slice()].concat());
+        let pending = PendingTls13Transcript {
+            time: 1234,
+            expected_server_hello: crate::msg::ServerHello {
+                random: [0xab; 32],
+                key: tls_core::key::PublicKey::new(NamedGroup::secp256r1, &key),
+            },
+            joint_client_key: KePublicKey::new(crate::Curve::P256, key),
+            records_sent: vec![],
+            records_recv: vec![],
+            c_hs,
+            s_hs,
+            sh_hash,
+            sf_hash: h3,
+            flight_commitment: flight_commitment(&flight),
+        };
+
+        PendingFixture {
+            pending,
+            sent,
+            server_hello: sh_record,
+            flight,
+        }
+    }
+
+    #[test]
+    fn pending_transcript_accessors_and_open_succeeds() {
+        let f = pending_fixture();
+        assert_eq!(f.pending.version(), TlsVersion::V1_3);
+        assert_eq!(f.pending.time(), 1234);
+        assert_eq!(f.pending.flight_commitment(), flight_commitment(&f.flight));
+        assert_eq!(f.pending.client_handshake_traffic_secret(), [0x44; 32]);
+        assert_eq!(f.pending.server_handshake_traffic_secret(), [0x55; 32]);
+        assert!(f.pending.sent().is_empty());
+        assert!(f.pending.recv().is_empty());
+        let sh_hash = f.pending.sh_hash;
+        let sf_hash = f.pending.sf_hash;
+
+        let transcript = f.pending.open(&f.sent, &f.server_hello, &f.flight).unwrap();
+        assert_eq!(transcript.version(), TlsVersion::V1_3);
+        assert_eq!(transcript.time(), 1234);
+        assert_eq!(transcript.tls13_sh_hash(), Some(sh_hash));
+        assert_eq!(transcript.tls13_sf_hash(), Some(sf_hash));
+        assert_eq!(transcript.server_cert_chain().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn pending_open_rejects_tampered_flight_commitment() {
+        let mut f = pending_fixture();
+        f.pending.flight_commitment[0] ^= 1;
+        let err = f
+            .pending
+            .open(&f.sent, &f.server_hello, &f.flight)
+            .unwrap_err();
+        assert!(
+            err.to_string()
+                .contains("flight does not match the commitment")
+        );
+    }
+
+    #[test]
+    fn pending_open_rejects_mismatched_server_hello_and_client_key() {
+        let mut f = pending_fixture();
+        f.pending.expected_server_hello.random[0] ^= 1;
+        let err = f
+            .pending
+            .open(&f.sent, &f.server_hello, &f.flight)
+            .unwrap_err();
+        assert!(
+            err.to_string()
+                .contains("ServerHello in the transcript does not match the key exchange")
+        );
+
+        let mut f = pending_fixture();
+        f.pending.joint_client_key = KePublicKey::new(crate::Curve::P256, vec![0x05; 65]);
+        let err = f
+            .pending
+            .open(&f.sent, &f.server_hello, &f.flight)
+            .unwrap_err();
+        assert!(
+            err.to_string()
+                .contains("ClientHello key share does not match")
+        );
+    }
+
+    #[test]
+    fn pending_open_rejects_malformed_disclosed_handshake() {
+        let mut f = pending_fixture();
+        let bad_flight = vec![vec![0x17, 0x03, 0x03, 0x00, 0x01, 0x00]];
+        f.pending.flight_commitment = flight_commitment(&bad_flight);
+        assert!(
+            f.pending
+                .open(&f.sent, &f.server_hello, &bad_flight)
+                .is_err()
+        );
+
+        // Hash mismatch after a valid flight.
+        let mut f = pending_fixture();
+        f.pending.sh_hash[0] ^= 1;
+        let err = f
+            .pending
+            .open(&f.sent, &f.server_hello, &f.flight)
+            .unwrap_err();
+        assert!(err.to_string().contains("h2"));
+
+        let f = pending_fixture();
+        let mut pending = f.pending;
+        pending.sf_hash[0] ^= 1;
+        let err = pending
+            .open(&f.sent, &f.server_hello, &f.flight)
+            .unwrap_err();
+        assert!(err.to_string().contains("h3") || err.to_string().contains("finished"));
+    }
+
+    #[test]
+    fn handshake_traffic_secrets_finished_helpers() {
+        let secrets = HandshakeTrafficSecrets {
+            client: [1; 32],
+            server: [2; 32],
+        };
+        let hash = [3; 32];
+        assert_eq!(
+            secrets.client_finished(&hash),
+            verify_data(&finished_key(&[1; 32]), &hash)
+        );
+        assert_eq!(
+            secrets.server_finished(&hash),
+            verify_data(&finished_key(&[2; 32]), &hash)
+        );
     }
 }

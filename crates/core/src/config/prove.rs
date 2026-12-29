@@ -31,7 +31,8 @@ impl ProveConfig {
 
     /// Returns whether the server identity is requested to be hidden.
     ///
-    /// Hidden server identity is not supported for TLS 1.3.
+    /// Hidden server identity is supported only in MPC mode (TLS 1.2 and
+    /// TLS 1.3). Proxy mode always exposes the server identity to the verifier.
     pub fn hide_server_identity(&self) -> bool {
         !self.server_identity
     }
@@ -74,7 +75,7 @@ impl<'a> ProveConfigBuilder<'a> {
     ///
     /// Server identity disclosure is enabled by default. Call
     /// [`hide_server_identity`](Self::hide_server_identity) to explicitly
-    /// omit it (TLS 1.2 only; rejected for TLS 1.3).
+    /// omit it in MPC mode; proxy mode rejects hidden server identity.
     pub fn new(transcript: &'a Transcript) -> Self {
         Self {
             transcript,
@@ -92,8 +93,9 @@ impl<'a> ProveConfigBuilder<'a> {
 
     /// Hides the server identity.
     ///
-    /// This is only supported for TLS 1.2. A TLS 1.3 proof request with a
-    /// hidden server identity is rejected.
+    /// Supported only in MPC mode (TLS 1.2 and TLS 1.3). Proxy mode rejects
+    /// hidden server identity because the server certificate passes through
+    /// the verifier.
     pub fn hide_server_identity(&mut self) -> &mut Self {
         self.server_identity = false;
         self
@@ -240,5 +242,53 @@ mod tests {
         let config = builder.build().unwrap();
         assert!(!config.server_identity());
         assert!(config.hide_server_identity());
+    }
+
+    #[test]
+    fn server_identity_can_be_reenabled_after_hiding() {
+        let transcript = Transcript::new(b"", b"");
+        let mut builder = ProveConfig::builder(&transcript);
+        builder.hide_server_identity();
+        builder.server_identity();
+        let config = builder.build().unwrap();
+        assert!(config.server_identity());
+        assert!(!config.hide_server_identity());
+    }
+
+    #[test]
+    fn reveal_ranges_merge_and_are_reported_in_request() {
+        let transcript = Transcript::new(b"abcdefghij", b"0123456789");
+        let mut builder = ProveConfig::builder(&transcript);
+        builder.reveal_sent(RangeSet::from(0..2)).unwrap();
+        builder
+            .reveal(Direction::Sent, RangeSet::from(2..4))
+            .unwrap();
+        builder.reveal_recv(RangeSet::from(5..7)).unwrap();
+        builder.reveal_recv_all().unwrap();
+
+        let config = builder.build().unwrap();
+        let (sent, recv) = config.reveal().unwrap();
+        assert_eq!(sent.iter().collect::<Vec<_>>(), vec![0..4]);
+        assert_eq!(recv.iter().collect::<Vec<_>>(), vec![0..10]);
+
+        let request = config.to_request();
+        assert!(request.server_identity());
+        let (req_sent, req_recv) = request.reveal().unwrap();
+        assert_eq!(req_sent.iter().collect::<Vec<_>>(), vec![0..4]);
+        assert_eq!(req_recv.iter().collect::<Vec<_>>(), vec![0..10]);
+        assert!(request.transcript_commit().is_none());
+    }
+
+    #[test]
+    fn reveal_all_sent_and_out_of_bounds_errors() {
+        let transcript = Transcript::new(b"abc", b"defg");
+        let mut builder = ProveConfig::builder(&transcript);
+        assert!(builder.reveal_sent(RangeSet::from(0..4)).is_err());
+        assert!(builder.reveal_recv(RangeSet::from(1..6)).is_err());
+
+        builder.reveal_sent_all().unwrap();
+        let config = builder.build().unwrap();
+        let (sent, _) = config.reveal().unwrap();
+        assert_eq!(sent.iter().collect::<Vec<_>>(), vec![0..3]);
     }
 }

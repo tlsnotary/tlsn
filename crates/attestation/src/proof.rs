@@ -63,7 +63,7 @@ impl AttestationProof {
         // Verify signature of the header.
         signature_verifier
             .verify(
-                &body.verifying_key.data,
+                body.verifying_key(),
                 &CanonicalSerialize::serialize(&self.header),
                 &self.signature.data,
             )
@@ -109,7 +109,7 @@ impl BodyProof {
     }
 
     pub(crate) fn verifying_key(&self) -> &VerifyingKey {
-        &self.body.verifying_key.data
+        self.body.verifying_key()
     }
 
     /// Verifies the proof against the attestation header.
@@ -179,4 +179,93 @@ enum ErrorKind {
     Provider,
     Signature,
     Body,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        fixtures::{attestation_fixture, request_fixture},
+        signing::SignatureAlgId,
+    };
+    use tlsn_core::{
+        fixtures::ConnectionFixture,
+        hash::{HashAlgId, TypedHash},
+        transcript::Transcript,
+    };
+    use tlsn_data_fixtures::http::{request::GET_WITH_HEADER, response::OK_JSON};
+
+    fn fixture() -> (CryptoProvider, Attestation) {
+        let transcript = Transcript::new(GET_WITH_HEADER, OK_JSON);
+        let connection = ConnectionFixture::tlsnotary(transcript.length());
+        let crate::fixtures::RequestFixture { request } =
+            request_fixture(transcript, connection.clone(), Vec::new());
+        let attestation = attestation_fixture(request, connection, SignatureAlgId::SECP256K1, &[]);
+        (CryptoProvider::default(), attestation)
+    }
+
+    #[test]
+    fn attestation_proof_verifies_and_roundtrips() {
+        let (provider, attestation) = fixture();
+        let proof = AttestationProof::new(&provider, &attestation).unwrap();
+        assert_eq!(
+            proof.verifying_key(),
+            &attestation.body.verifying_key().clone()
+        );
+
+        let encoded = bcs::to_bytes(&proof).unwrap();
+        let decoded: AttestationProof = bcs::from_bytes(&encoded).unwrap();
+        let verified = decoded.verify(&provider).unwrap();
+        assert_eq!(verified.header, attestation.header);
+        assert!(matches!(verified.body, Body::Tls12(_)));
+    }
+
+    #[test]
+    fn attestation_proof_rejects_tampering() {
+        let (provider, attestation) = fixture();
+
+        let mut proof = AttestationProof::new(&provider, &attestation).unwrap();
+        proof.signature.data[0] ^= 0xff;
+        let err = proof.verify(&provider).unwrap_err();
+        assert!(err.to_string().contains("signature error"));
+
+        let mut proof = AttestationProof::new(&provider, &attestation).unwrap();
+        proof.header.root = TypedHash {
+            alg: HashAlgId::BLAKE3,
+            value: tlsn_core::hash::Hash::default(),
+        };
+        let err = proof.verify(&provider).unwrap_err();
+        assert!(err.to_string().contains("body proof error"));
+
+        let mut proof = AttestationProof::new(&provider, &attestation).unwrap();
+        proof.header.id.0[0] ^= 0xff;
+        let err = proof.verify(&provider).unwrap_err();
+        assert!(err.to_string().contains("signature error"));
+
+        let mut proof = AttestationProof::new(&provider, &attestation).unwrap();
+        let Body::Tls12(body) = &mut proof.body.body else {
+            panic!("expected TLS 1.2 body");
+        };
+        body.connection_info.data.time += 1;
+        let err = proof.verify(&provider).unwrap_err();
+        assert!(err.to_string().contains("body proof error"));
+
+        let proof = AttestationProof::new(&provider, &attestation).unwrap();
+        let wrong_provider = crate::fixtures::custom_provider_fixture();
+        let err = proof.verify(&wrong_provider).unwrap_err();
+        assert!(err.to_string().contains("provider error"));
+    }
+
+    #[test]
+    fn body_proof_checks_header_root() {
+        let (provider, attestation) = fixture();
+        let hasher = provider.hash.get(&HashAlgId::BLAKE3).unwrap();
+        let proof = BodyProof::new(hasher, attestation.body.clone()).unwrap();
+        assert_eq!(proof.verifying_key(), attestation.body.verifying_key());
+
+        let mut header = attestation.header.clone();
+        header.root.value = tlsn_core::hash::Hash::default();
+        let err = proof.verify_with_provider(&provider, &header).unwrap_err();
+        assert!(err.to_string().contains("body proof error"));
+    }
 }

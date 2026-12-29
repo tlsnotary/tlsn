@@ -18,11 +18,15 @@ mod config;
 
 use serde::{Deserialize, Serialize};
 
-use tlsn_core::hash::HashAlgId;
+use tlsn_core::{
+    hash::HashAlgId, tls13::Tls13KeyExchangeBinding, transcript::ServerFinishedTranscriptHash,
+};
 
 use crate::{
-    Attestation, CryptoProvider, Extension, connection::ServerCertCommitment,
-    serialize::CanonicalSerialize, signing::SignatureAlgId,
+    Attestation, Body, CryptoProvider, Extension,
+    connection::{FlightCommitment, HandshakeTranscriptCommitment, ServerCertCommitment},
+    serialize::CanonicalSerialize,
+    signing::SignatureAlgId,
 };
 
 pub use builder::{RequestBuilder, RequestBuilderError};
@@ -30,10 +34,42 @@ pub use config::{RequestConfig, RequestConfigBuilder, RequestConfigBuilderError}
 
 /// Attestation request.
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct Request {
+pub enum Request {
+    /// TLS 1.2 attestation request.
+    Tls12(Tls12Request),
+    /// TLS 1.3 attestation request.
+    Tls13(Tls13Request),
+}
+
+/// TLS 1.2 attestation request.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Tls12Request {
     pub(crate) signature_alg: SignatureAlgId,
     pub(crate) hash_alg: HashAlgId,
     pub(crate) server_cert_commitment: ServerCertCommitment,
+    pub(crate) handshake_transcript_commitment: HandshakeTranscriptCommitment,
+    pub(crate) server_finished_transcript_hash: ServerFinishedTranscriptHash,
+    pub(crate) extensions: Vec<Extension>,
+}
+
+/// TLS 1.3 attestation request.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Tls13Request {
+    pub(crate) signature_alg: SignatureAlgId,
+    pub(crate) hash_alg: HashAlgId,
+    pub(crate) server_cert_commitment: ServerCertCommitment,
+    /// `h2 = H(ClientHello..ServerHello)`.
+    pub(crate) server_hello_transcript_hash: [u8; 32],
+    /// `h3 = H(ClientHello..server Finished)`.
+    pub(crate) server_finished_transcript_hash: ServerFinishedTranscriptHash,
+    /// Client handshake traffic secret.
+    pub(crate) client_handshake_traffic_secret: [u8; 32],
+    /// Server handshake traffic secret.
+    pub(crate) server_handshake_traffic_secret: [u8; 32],
+    /// Commitment to the raw encrypted server handshake flight.
+    pub(crate) flight_commitment: FlightCommitment,
+    /// Expected key-exchange binding for the disclosed plaintext hellos.
+    pub(crate) key_exchange_binding: Tls13KeyExchangeBinding,
     pub(crate) extensions: Vec<Extension>,
 }
 
@@ -49,28 +85,113 @@ impl Request {
         attestation: &Attestation,
         provider: &CryptoProvider,
     ) -> Result<(), AttestationValidationError> {
-        if attestation.signature.alg != self.signature_alg {
+        let (signature_alg, hash_alg, server_cert_commitment, extensions) = match self {
+            Self::Tls12(request) => (
+                request.signature_alg,
+                request.hash_alg,
+                &request.server_cert_commitment,
+                &request.extensions,
+            ),
+            Self::Tls13(request) => (
+                request.signature_alg,
+                request.hash_alg,
+                &request.server_cert_commitment,
+                &request.extensions,
+            ),
+        };
+
+        if attestation.signature.alg != signature_alg {
             return Err(AttestationValidationError::inconsistent(format!(
                 "signature algorithm: expected {:?}, got {:?}",
-                self.signature_alg, attestation.signature.alg
+                signature_alg, attestation.signature.alg
             )));
         }
 
-        if attestation.header.root.alg != self.hash_alg {
+        if attestation.header.root.alg != hash_alg {
             return Err(AttestationValidationError::inconsistent(format!(
                 "hash algorithm: expected {:?}, got {:?}",
-                self.hash_alg, attestation.header.root.alg
+                hash_alg, attestation.header.root.alg
             )));
         }
 
-        if attestation.body.cert_commitment() != &self.server_cert_commitment {
+        if attestation.body.cert_commitment() != server_cert_commitment {
             return Err(AttestationValidationError::inconsistent(
                 "server certificate commitment does not match",
             ));
         }
 
+        match (self, &attestation.body) {
+            (Self::Tls12(request), Body::Tls12(body)) => {
+                if body
+                    .handshake_transcript_commitment
+                    .as_ref()
+                    .map(|field| &field.data)
+                    != Some(&request.handshake_transcript_commitment)
+                {
+                    return Err(AttestationValidationError::inconsistent(
+                        "handshake transcript commitment does not match",
+                    ));
+                }
+
+                if body
+                    .server_finished_transcript_hash
+                    .as_ref()
+                    .map(|field| &field.data)
+                    != Some(&request.server_finished_transcript_hash)
+                {
+                    return Err(AttestationValidationError::inconsistent(
+                        "server Finished transcript hash does not match",
+                    ));
+                }
+            }
+            (Self::Tls13(request), Body::Tls13(body)) => {
+                if body.server_hello_transcript_hash.data.0 != request.server_hello_transcript_hash
+                {
+                    return Err(AttestationValidationError::inconsistent(
+                        "TLS 1.3 server hello transcript hash does not match",
+                    ));
+                }
+                if body.server_finished_transcript_hash.data
+                    != request.server_finished_transcript_hash
+                {
+                    return Err(AttestationValidationError::inconsistent(
+                        "server Finished transcript hash does not match",
+                    ));
+                }
+                if body.client_handshake_traffic_secret.data.0
+                    != request.client_handshake_traffic_secret
+                {
+                    return Err(AttestationValidationError::inconsistent(
+                        "TLS 1.3 client handshake traffic secret does not match",
+                    ));
+                }
+                if body.server_handshake_traffic_secret.data.0
+                    != request.server_handshake_traffic_secret
+                {
+                    return Err(AttestationValidationError::inconsistent(
+                        "TLS 1.3 server handshake traffic secret does not match",
+                    ));
+                }
+                if body.flight_commitment.data != request.flight_commitment {
+                    return Err(AttestationValidationError::inconsistent(
+                        "TLS 1.3 flight commitment does not match",
+                    ));
+                }
+                if body.key_exchange_binding.data != request.key_exchange_binding {
+                    return Err(AttestationValidationError::inconsistent(
+                        "TLS 1.3 key exchange binding does not match",
+                    ));
+                }
+            }
+            _ => {
+                return Err(AttestationValidationError::inconsistent(
+                    "attestation TLS version does not match request",
+                ));
+            }
+        }
+
         // TODO: improve the O(M*N) complexity of this check.
-        for extension in &self.extensions {
+        for extension in extensions {
             if !attestation.body.extensions().any(|e| e == extension) {
                 return Err(AttestationValidationError::inconsistent(
                     "extension is missing from the attestation",
@@ -90,7 +211,7 @@ impl Request {
 
         verifier
             .verify(
-                &attestation.body.verifying_key.data,
+                attestation.body.verifying_key(),
                 &CanonicalSerialize::serialize(&attestation.header),
                 &attestation.signature.data,
             )
@@ -150,10 +271,10 @@ mod test {
     use tlsn_data_fixtures::http::{request::GET_WITH_HEADER, response::OK_JSON};
 
     use crate::{
-        CryptoProvider,
+        Body, CryptoProvider,
         connection::ServerCertOpening,
         fixtures::{RequestFixture, attestation_fixture, custom_provider_fixture, request_fixture},
-        request::{AttestationValidationError, ErrorKind},
+        request::{AttestationValidationError, ErrorKind, Request, Tls13Request},
         signing::SignatureAlgId,
     };
 
@@ -184,7 +305,10 @@ mod test {
         let attestation =
             attestation_fixture(request.clone(), connection, SignatureAlgId::SECP256K1, &[]);
 
-        request.signature_alg = SignatureAlgId::SECP256R1;
+        let Request::Tls12(tls12) = &mut request else {
+            panic!("expected TLS 1.2 request");
+        };
+        tls12.signature_alg = SignatureAlgId::SECP256R1;
 
         let provider = CryptoProvider::default();
 
@@ -203,7 +327,10 @@ mod test {
         let attestation =
             attestation_fixture(request.clone(), connection, SignatureAlgId::SECP256K1, &[]);
 
-        request.hash_alg = HashAlgId::SHA256;
+        let Request::Tls12(tls12) = &mut request else {
+            panic!("expected TLS 1.2 request");
+        };
+        tls12.hash_alg = HashAlgId::SHA256;
 
         let provider = CryptoProvider::default();
 
@@ -231,7 +358,10 @@ mod test {
         let opening = ServerCertOpening::new(server_cert_data);
 
         let provider = CryptoProvider::default();
-        request.server_cert_commitment =
+        let Request::Tls12(tls12) = &mut request else {
+            panic!("expected TLS 1.2 request");
+        };
+        tls12.server_cert_commitment =
             opening.commit(provider.hash.get(&HashAlgId::BLAKE3).unwrap());
 
         let res = request.validate(&attestation, &provider);
@@ -277,5 +407,119 @@ mod test {
                 ..
             })
         ))
+    }
+
+    #[test]
+    fn test_mismatched_tls12_transcript_fields_are_rejected() {
+        let transcript = Transcript::new(GET_WITH_HEADER, OK_JSON);
+        let connection = ConnectionFixture::tlsnotary(transcript.length());
+        let RequestFixture { mut request, .. } =
+            request_fixture(transcript.clone(), connection.clone(), Vec::new());
+        let attestation = attestation_fixture(
+            request.clone(),
+            connection.clone(),
+            SignatureAlgId::SECP256K1,
+            &[],
+        );
+        let provider = CryptoProvider::default();
+
+        let Request::Tls12(tls12) = &mut request else {
+            panic!("expected TLS 1.2 request");
+        };
+        tls12.handshake_transcript_commitment =
+            crate::connection::HandshakeTranscriptCommitment(tlsn_core::hash::TypedHash {
+                alg: HashAlgId::BLAKE3,
+                value: tlsn_core::hash::Hash::default(),
+            });
+        let err = request.validate(&attestation, &provider).unwrap_err();
+        assert!(err.to_string().contains("handshake transcript commitment"));
+
+        let RequestFixture { mut request, .. } =
+            request_fixture(transcript, connection.clone(), Vec::new());
+        let attestation =
+            attestation_fixture(request.clone(), connection, SignatureAlgId::SECP256K1, &[]);
+        let Request::Tls12(tls12) = &mut request else {
+            panic!("expected TLS 1.2 request");
+        };
+        tls12.server_finished_transcript_hash =
+            tlsn_core::transcript::ServerFinishedTranscriptHash::new([0; 32]);
+        let err = request.validate(&attestation, &provider).unwrap_err();
+        assert!(
+            err.to_string().contains("server Finished transcript hash"),
+            "unexpected error: {err}"
+        );
+    }
+
+    #[test]
+    fn test_tls_version_mismatch_is_rejected() {
+        let transcript = Transcript::new(GET_WITH_HEADER, OK_JSON);
+        let connection = ConnectionFixture::tlsnotary(transcript.length());
+        let RequestFixture { request, .. } =
+            request_fixture(transcript, connection.clone(), Vec::new());
+        let attestation =
+            attestation_fixture(request.clone(), connection, SignatureAlgId::SECP256K1, &[]);
+        let provider = CryptoProvider::default();
+
+        let Request::Tls12(tls12) = request else {
+            panic!("expected TLS 1.2 request");
+        };
+        let mismatched = Request::Tls13(Tls13Request {
+            signature_alg: tls12.signature_alg,
+            hash_alg: tls12.hash_alg,
+            server_cert_commitment: tls12.server_cert_commitment,
+            server_hello_transcript_hash: [0; 32],
+            server_finished_transcript_hash: tls12.server_finished_transcript_hash,
+            client_handshake_traffic_secret: [0; 32],
+            server_handshake_traffic_secret: [0; 32],
+            flight_commitment: crate::connection::FlightCommitment::new([0; 32]),
+            key_exchange_binding: {
+                let key = tls_core::key::PublicKey::new(
+                    tls_core::msgs::enums::NamedGroup::secp256r1,
+                    &[0x04; 65],
+                );
+                tlsn_core::tls13::Tls13KeyExchangeBinding::new([0; 32], key.clone(), key)
+            },
+            extensions: vec![],
+        });
+        let err = mismatched.validate(&attestation, &provider).unwrap_err();
+        assert!(err.to_string().contains("TLS version does not match"));
+    }
+
+    #[test]
+    fn test_missing_requested_extension_is_rejected() {
+        let transcript = Transcript::new(GET_WITH_HEADER, OK_JSON);
+        let connection = ConnectionFixture::tlsnotary(transcript.length());
+        let extension = crate::Extension {
+            id: b"ext".to_vec(),
+            value: b"value".to_vec(),
+        };
+        let RequestFixture { request, .. } =
+            request_fixture(transcript, connection.clone(), vec![extension]);
+        let attestation_config = crate::AttestationConfig::builder()
+            .supported_signature_algs([SignatureAlgId::SECP256K1])
+            .extension_validator(|_| Ok(()))
+            .build()
+            .unwrap();
+        let mut provider = CryptoProvider::default();
+        provider.signer.set_secp256k1(&[42; 32]).unwrap();
+        let hash = match &request {
+            Request::Tls12(request) => request.server_finished_transcript_hash,
+            Request::Tls13(request) => request.server_finished_transcript_hash,
+        };
+        let mut builder = crate::Attestation::builder(&attestation_config)
+            .accept_request(request.clone())
+            .unwrap();
+        builder
+            .connection_info(connection.connection_info)
+            .cert_binding(connection.server_cert_data.binding)
+            .unwrap()
+            .server_finished_transcript_hash(hash);
+        let mut attestation = builder.build(&provider).unwrap();
+        let Body::Tls12(body) = &mut attestation.body else {
+            panic!("expected TLS 1.2 body");
+        };
+        body.extensions.clear();
+        let err = request.validate(&attestation, &provider).unwrap_err();
+        assert!(err.to_string().contains("extension is missing"));
     }
 }

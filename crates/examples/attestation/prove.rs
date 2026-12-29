@@ -18,6 +18,7 @@ use tlsn::{
     Session,
     attestation::{
         Attestation, AttestationConfig, CryptoProvider,
+        connection::FlightCommitment,
         request::{Request as AttestationRequest, RequestConfig},
         signing::Secp256k1Signer,
     },
@@ -25,9 +26,9 @@ use tlsn::{
         prove::ProveConfig, prover::ProverConfig, tls::TlsClientConfig,
         tls_commit::mpc::MpcTlsConfig, verifier::VerifierConfig,
     },
-    connection::{ConnectionInfo, HandshakeData, ServerName, TranscriptLength},
+    connection::{ConnectionInfo, HandshakeData, ServerName, TlsVersion},
     prover::ProverOutput,
-    transcript::{ContentType, TranscriptCommitConfig},
+    transcript::{ServerFinishedTranscriptHash, TranscriptCommitConfig},
     verifier::{VerifierCommitStart, VerifierOutput},
     webpki::{CertificateDer, PrivateKeyDer, RootCertStore},
 };
@@ -52,11 +53,7 @@ async fn main() -> Result<()> {
     tracing_subscriber::fmt::init();
 
     let args = Args::parse();
-    let (uri, extra_headers) = match args.example_type {
-        ExampleType::Json => ("/formats/json", vec![]),
-        ExampleType::Html => ("/formats/html", vec![]),
-        ExampleType::Authenticated => ("/protected", vec![("Authorization", "random_auth_token")]),
-    };
+    let (uri, extra_headers) = route_for_example(&args.example_type);
 
     let (notary_socket, prover_socket) = tokio::io::duplex(1 << 23);
 
@@ -65,6 +62,16 @@ async fn main() -> Result<()> {
     prover(prover_socket, uri, extra_headers, &args.example_type).await?;
 
     Ok(())
+}
+
+fn route_for_example(
+    example_type: &ExampleType,
+) -> (&'static str, Vec<(&'static str, &'static str)>) {
+    match example_type {
+        ExampleType::Json => ("/formats/json", vec![]),
+        ExampleType::Html => ("/formats/html", vec![]),
+        ExampleType::Authenticated => ("/protected", vec![("Authorization", "random_auth_token")]),
+    }
 }
 
 async fn prover<S: AsyncWrite + AsyncRead + Send + Sync + Unpin + 'static>(
@@ -203,8 +210,10 @@ async fn prover<S: AsyncWrite + AsyncRead + Send + Sync + Unpin + 'static>(
 
     let request_config = builder.build()?;
 
-    // Build the prove config.
+    // Build the prove config. The Notary is always blind to the server
+    // identity; the presentation verifier learns and verifies it.
     let mut builder = ProveConfig::builder(prover.transcript());
+    builder.hide_server_identity();
 
     if let Some(config) = request_config.transcript_commit() {
         builder.transcript_commit(config.clone());
@@ -220,6 +229,17 @@ async fn prover<S: AsyncWrite + AsyncRead + Send + Sync + Unpin + 'static>(
 
     let prover_transcript = prover.transcript().clone();
     let tls_transcript = prover.tls_transcript().clone();
+    let tls12_handshake_transcript = prover.tls12_handshake_transcript().cloned();
+    let tls13_handshake_sent = prover.tls13_handshake_sent().map(ToOwned::to_owned);
+    let tls13_handshake_server_hello = prover.tls13_handshake_server_hello().map(ToOwned::to_owned);
+    let tls13_handshake_flight = prover
+        .tls13_handshake_flight()
+        .map(|flight| flight.to_vec());
+    let tls13_handshake_secrets = prover.tls13_handshake_traffic_secrets();
+    let tls13_handshake_flight_commitment = prover.tls13_handshake_flight_commitment();
+    let tls13_handshake_key_exchange_binding = prover.tls13_handshake_key_exchange_binding()?;
+    let tls13_sh_hash = prover.tls_transcript().tls13_sh_hash();
+    let tls13_sf_hash = prover.tls_transcript().tls13_sf_hash();
     prover.close().await?;
 
     // Build an attestation request.
@@ -240,6 +260,36 @@ async fn prover<S: AsyncWrite + AsyncRead + Send + Sync + Unpin + 'static>(
         })
         .transcript(prover_transcript)
         .transcript_commitments(transcript_secrets, transcript_commitments);
+    if let Some(handshake_transcript) = tls12_handshake_transcript {
+        builder.handshake_transcript(handshake_transcript);
+    }
+    if let (
+        Some(sf_hash),
+        Some(sent),
+        Some(server_hello),
+        Some(flight),
+        Some(secrets),
+        Some(flight_commitment),
+        Some(key_exchange_binding),
+        Some(sh_hash),
+    ) = (
+        tls13_sf_hash,
+        tls13_handshake_sent,
+        tls13_handshake_server_hello,
+        tls13_handshake_flight,
+        tls13_handshake_secrets,
+        tls13_handshake_flight_commitment,
+        tls13_handshake_key_exchange_binding,
+        tls13_sh_hash,
+    ) {
+        builder
+            .tls13_handshake_raw(sent, server_hello, flight)
+            .tls13_handshake_traffic_secrets(secrets.client, secrets.server)
+            .server_hello_transcript_hash(sh_hash)
+            .server_finished_transcript_hash(ServerFinishedTranscriptHash::new(sf_hash))
+            .flight_commitment(FlightCommitment::new(flight_commitment))
+            .tls13_key_exchange_binding(key_exchange_binding);
+    }
 
     let (request, secrets) = builder.build(&CryptoProvider::default())?;
 
@@ -318,33 +368,13 @@ async fn notary<S: AsyncWrite + AsyncRead + Send + Sync + Unpin + 'static>(
         verifier,
     ) = verifier.verify().await?.accept().await?;
 
-    let tls_transcript = verifier.tls_transcript().clone();
+    let tls_transcript = verifier.tls_transcript().cloned();
+    let tls13_evidence = verifier.tls13_evidence();
+    let connection_time = verifier.connection_time();
+    let version = verifier.tls_version();
+    let transcript_length = verifier.transcript_length();
 
     verifier.close().await?;
-
-    let sent_len = tls_transcript
-        .sent()
-        .iter()
-        .filter_map(|record| {
-            if let ContentType::ApplicationData = record.typ {
-                Some(record.ciphertext.len())
-            } else {
-                None
-            }
-        })
-        .sum::<usize>();
-
-    let recv_len = tls_transcript
-        .recv()
-        .iter()
-        .filter_map(|record| {
-            if let ContentType::ApplicationData = record.typ {
-                Some(record.ciphertext.len())
-            } else {
-                None
-            }
-        })
-        .sum::<usize>();
 
     // Close the session and wait for the driver to complete, reclaiming the
     // socket.
@@ -368,17 +398,38 @@ async fn notary<S: AsyncWrite + AsyncRead + Send + Sync + Unpin + 'static>(
     let att_config = att_config_builder.build()?;
 
     let mut builder = Attestation::builder(&att_config).accept_request(request)?;
-    builder
-        .connection_info(ConnectionInfo {
-            time: tls_transcript.time(),
-            version: tls_transcript.version(),
-            transcript_length: TranscriptLength {
-                sent: sent_len as u32,
-                received: recv_len as u32,
-            },
-        })
-        .cert_binding(tls_transcript.certificate_binding().clone())
-        .transcript_commitments(transcript_commitments);
+    builder.connection_info(ConnectionInfo {
+        time: connection_time,
+        version,
+        transcript_length,
+    });
+    match version {
+        TlsVersion::V1_2 => {
+            let tls_transcript = tls_transcript
+                .ok_or_else(|| anyhow::anyhow!("verifier did not produce a TLS 1.2 transcript"))?;
+            builder
+                .cert_binding(tls_transcript.certificate_binding().clone())?
+                .transcript_commitments(transcript_commitments);
+            if let Some(hash) = tls_transcript.server_finished_transcript_hash() {
+                builder.server_finished_transcript_hash(*hash);
+            }
+        }
+        TlsVersion::V1_3 => {
+            let evidence = tls13_evidence.ok_or_else(|| {
+                anyhow::anyhow!("verifier did not produce TLS 1.3 handshake evidence")
+            })?;
+            builder
+                .server_hello_transcript_hash(evidence.server_hello_transcript_hash())?
+                .server_finished_transcript_hash(evidence.server_finished_transcript_hash())
+                .tls13_handshake_traffic_secrets(
+                    evidence.client_handshake_traffic_secret(),
+                    evidence.server_handshake_traffic_secret(),
+                )?
+                .flight_commitment(FlightCommitment::new(evidence.flight_commitment()))?
+                .key_exchange_binding(evidence.key_exchange_binding().clone())?
+                .transcript_commitments(transcript_commitments);
+        }
+    }
 
     let attestation = builder.build(&provider)?;
 
@@ -388,4 +439,30 @@ async fn notary<S: AsyncWrite + AsyncRead + Send + Sync + Unpin + 'static>(
     socket.close().await?;
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn args_default_to_json_example() {
+        let args = Args::try_parse_from(["prove"]).unwrap();
+        assert!(matches!(args.example_type, ExampleType::Json));
+    }
+
+    #[test]
+    fn routes_match_example_types() {
+        let (uri, headers) = route_for_example(&ExampleType::Json);
+        assert_eq!(uri, "/formats/json");
+        assert!(headers.is_empty());
+
+        let (uri, headers) = route_for_example(&ExampleType::Html);
+        assert_eq!(uri, "/formats/html");
+        assert!(headers.is_empty());
+
+        let (uri, headers) = route_for_example(&ExampleType::Authenticated);
+        assert_eq!(uri, "/protected");
+        assert_eq!(headers, vec![("Authorization", "random_auth_token")]);
+    }
 }

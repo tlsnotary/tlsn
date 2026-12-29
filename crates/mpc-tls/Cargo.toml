@@ -38,6 +38,7 @@ serio = { workspace = true }
 async-trait = { workspace = true }
 derive_builder = { workspace = true }
 futures = { workspace = true }
+opaque-debug = { workspace = true }
 p256 = { workspace = true }
 ring = { workspace = true }
 serde = { workspace = true }
@@ -56,6 +57,7 @@ mpz-share-conversion = { workspace = true, features = ["test-utils"] }
 mpz-ideal-vm = { workspace = true }
 ghash_rc = { package = "ghash", version = "0.5" }
 
+bincode = { workspace = true }
 rstest = { workspace = true }
 tokio = { workspace = true, features = ["macros", "rt", "rt-multi-thread"] }
 

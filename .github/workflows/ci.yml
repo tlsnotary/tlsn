@@ -222,6 +222,7 @@ jobs:
           --test prover_client_half_close
           --test prover_close_after_output
           --test proxy_large_upload
+          --test attestation_e2e
           --no-fail-fast
 
   coverage:

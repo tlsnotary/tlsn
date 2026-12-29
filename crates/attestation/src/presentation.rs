@@ -13,8 +13,8 @@
 //!
 //! Instead of a credential, a presentation in this context is a proof of an
 //! attestation from a Notary along with additional selectively disclosed
-//! information about the TLS connection such as the server's identity and the
-//! application data communicated with the server.
+//! information about the TLS connection: the server's identity and optionally
+//! the application data communicated with the server.
 //!
 //! A presentation is self-contained and can be verified by a Verifier without
 //! needing access to external data. The Verifier need only check that the key
@@ -32,7 +32,7 @@ use tlsn_core::{
 };
 
 use crate::{
-    Attestation, AttestationError, AttestationProof, CryptoProvider, Extension,
+    Attestation, AttestationError, AttestationProof, Body, CryptoProvider, Extension,
     connection::{ServerIdentityProof, ServerIdentityProofError},
     signing::VerifyingKey,
 };
@@ -44,7 +44,7 @@ use crate::{
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Presentation {
     attestation: AttestationProof,
-    identity: Option<ServerIdentityProof>,
+    identity: ServerIdentityProof,
     transcript: Option<TranscriptProof>,
 }
 
@@ -75,16 +75,31 @@ impl Presentation {
 
         let attestation = attestation.verify(provider)?;
 
-        let server_name = identity
-            .map(|identity| {
-                identity.verify_with_provider(
-                    provider,
-                    attestation.body.connection_info().time,
-                    attestation.body.cert_binding(),
-                    attestation.body.cert_commitment(),
-                )
-            })
-            .transpose()?;
+        let server_name = match &attestation.body {
+            Body::Tls12(body) => identity.verify_tls12_with_provider(
+                provider,
+                body.connection_info.data.time,
+                &body.cert_binding.data,
+                &body.cert_commitment.data,
+                body.handshake_transcript_commitment
+                    .as_ref()
+                    .map(|field| &field.data),
+                body.server_finished_transcript_hash
+                    .as_ref()
+                    .map(|field| &field.data),
+            )?,
+            Body::Tls13(body) => identity.verify_tls13_with_provider(
+                provider,
+                body.connection_info.data.time,
+                &body.cert_commitment.data,
+                &body.server_hello_transcript_hash.data.0,
+                &body.server_finished_transcript_hash.data,
+                &body.client_handshake_traffic_secret.data.0,
+                &body.server_handshake_traffic_secret.data.0,
+                &body.flight_commitment.data,
+                &body.key_exchange_binding.data,
+            )?,
+        };
 
         let transcript = transcript
             .map(|transcript| {
@@ -117,7 +132,7 @@ pub struct PresentationOutput {
     /// Verified attestation.
     pub attestation: Attestation,
     /// Authenticated server name.
-    pub server_name: Option<ServerName>,
+    pub server_name: ServerName,
     /// Connection information.
     pub connection_info: ConnectionInfo,
     /// Authenticated transcript data.
@@ -144,7 +159,9 @@ impl<'a> PresentationBuilder<'a> {
         }
     }
 
-    /// Includes a server identity proof.
+    /// Includes the server identity proof.
+    ///
+    /// A presentation requires a server identity proof.
     pub fn identity_proof(&mut self, proof: ServerIdentityProof) -> &mut Self {
         self.identity_proof = Some(proof);
         self
@@ -158,11 +175,14 @@ impl<'a> PresentationBuilder<'a> {
 
     /// Builds the presentation.
     pub fn build(self) -> Result<Presentation, PresentationBuilderError> {
+        let identity = self
+            .identity_proof
+            .ok_or_else(PresentationBuilderError::missing_identity)?;
         let attestation = AttestationProof::new(self.provider, self.attestation)?;
 
         Ok(Presentation {
             attestation,
-            identity: self.identity_proof,
+            identity,
             transcript: self.transcript_proof,
         })
     }
@@ -175,9 +195,19 @@ pub struct PresentationBuilderError {
     source: Option<Box<dyn std::error::Error + Send + Sync>>,
 }
 
+impl PresentationBuilderError {
+    fn missing_identity() -> Self {
+        Self {
+            kind: BuilderErrorKind::Identity,
+            source: None,
+        }
+    }
+}
+
 #[derive(Debug)]
 enum BuilderErrorKind {
     Attestation,
+    Identity,
 }
 
 impl fmt::Display for PresentationBuilderError {
@@ -186,6 +216,7 @@ impl fmt::Display for PresentationBuilderError {
 
         match self.kind {
             BuilderErrorKind::Attestation => f.write_str("attestation error")?,
+            BuilderErrorKind::Identity => f.write_str("missing server identity proof")?,
         }
 
         if let Some(source) = &self.source {
@@ -261,5 +292,123 @@ impl From<TranscriptProofError> for PresentationError {
             kind: ErrorKind::Transcript,
             source: Some(Box::new(error)),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        AttestationConfig, CryptoProvider,
+        connection::FlightCommitment,
+        fixtures::request_fixture,
+        request::{Request, RequestConfig},
+        signing::SignatureAlgId,
+    };
+    use tlsn_core::{
+        connection::{ConnectionInfo, TranscriptLength},
+        fixtures::{ConnectionFixture, tls12_handshake_transcript_fixture},
+        transcript::Transcript,
+        webpki::{RootCertStore, ServerCertVerifier},
+    };
+    use tlsn_data_fixtures::http::{request::GET_WITH_HEADER, response::OK_JSON};
+
+    fn fixture() -> (CryptoProvider, Attestation, crate::Secrets, ConnectionInfo) {
+        let transcript = Transcript::new(GET_WITH_HEADER, OK_JSON);
+        let connection = ConnectionFixture::tlsnotary(transcript.length());
+        let ConnectionFixture {
+            server_name,
+            connection_info,
+            server_cert_data,
+        } = connection.clone();
+        let handshake_transcript = tls12_handshake_transcript_fixture(&connection);
+        let hash = handshake_transcript.server_finished_hash();
+
+        let mut provider = CryptoProvider::default();
+        provider.signer.set_secp256k1(&[42; 32]).unwrap();
+        let root = server_cert_data.certs.last().unwrap().clone();
+        provider.cert = ServerCertVerifier::new(&RootCertStore { roots: vec![root] }).unwrap();
+
+        let request_config = RequestConfig::default();
+        let mut builder = Request::builder(&request_config);
+        builder
+            .server_name(server_name)
+            .handshake_data(server_cert_data.clone())
+            .handshake_transcript(handshake_transcript)
+            .transcript(transcript);
+        let (request, secrets) = builder.build(&provider).unwrap();
+
+        let config = AttestationConfig::builder()
+            .supported_signature_algs([SignatureAlgId::SECP256K1])
+            .build()
+            .unwrap();
+        let mut attestation_builder = Attestation::builder(&config)
+            .accept_request(request)
+            .unwrap();
+        attestation_builder
+            .connection_info(connection_info.clone())
+            .cert_binding(server_cert_data.binding)
+            .unwrap()
+            .server_finished_transcript_hash(hash);
+        let attestation = attestation_builder.build(&provider).unwrap();
+        (provider, attestation, secrets, connection_info)
+    }
+
+    #[test]
+    fn presentation_verifies_with_identity_proof() {
+        let (provider, attestation, secrets, connection_info) = fixture();
+        let mut builder = Presentation::builder(&provider, &attestation);
+        assert!(
+            builder
+                .identity_proof(secrets.identity_proof())
+                .identity_proof
+                .is_some()
+        );
+        let presentation = builder.build().unwrap();
+        assert!(!presentation.verifying_key().data.is_empty());
+
+        let encoded = bincode::serialize(&presentation).unwrap();
+        let decoded: Presentation = bincode::deserialize(&encoded).unwrap();
+        let output = decoded.verify(&provider).unwrap();
+        assert_eq!(output.server_name, secrets.server_name().clone());
+        assert_eq!(output.connection_info, connection_info);
+        assert!(output.transcript.is_none());
+        assert!(output.extensions.is_empty());
+        assert!(matches!(output.attestation.body, Body::Tls12(_)));
+    }
+
+    #[test]
+    fn presentation_without_identity_proof_is_rejected() {
+        let (provider, attestation, _secrets, _) = fixture();
+        let err = Presentation::builder(&provider, &attestation)
+            .build()
+            .unwrap_err();
+        assert!(err.to_string().contains("missing server identity proof"));
+    }
+
+    #[test]
+    fn presentation_builder_can_attach_transcript_proof_and_extensions() {
+        let (provider, attestation, secrets, _) = fixture();
+        let proof_builder = secrets.transcript_proof_builder();
+        let transcript_proof = proof_builder.build().unwrap();
+        let mut builder = Presentation::builder(&provider, &attestation);
+        builder
+            .identity_proof(secrets.identity_proof())
+            .transcript_proof(transcript_proof);
+        let presentation = builder.build().unwrap();
+        let output = presentation.verify(&provider).unwrap();
+        assert!(output.transcript.is_some());
+
+        // Unused fixture import exercise to keep helper coverage aligned.
+        let transcript = Transcript::new(b"x", b"y");
+        let connection = ConnectionFixture::tlsnotary(transcript.length());
+        let crate::fixtures::RequestFixture { request } =
+            request_fixture(transcript, connection, Vec::new());
+        assert!(matches!(request, Request::Tls12(_)));
+        let _ = FlightCommitment::new([0; 32]);
+        let _ = TranscriptLength {
+            sent: 0,
+            received: 0,
+        };
     }
 }

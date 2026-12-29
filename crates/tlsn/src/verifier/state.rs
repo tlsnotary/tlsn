@@ -2,18 +2,17 @@
 
 use std::marker::PhantomData;
 
-use tlsn_core::{
-    config::prove::ProveRequest,
-    connection::{HandshakeData, ServerName},
-    transcript::{PartialTranscript, TlsTranscript},
-};
+use tlsn_core::{config::prove::ProveRequest, transcript::PartialTranscript};
 
 use tlsn_core::config::tls_commit::TlsCommitConfig;
 
 use crate::{
     deps::{VerifierDeps, VerifierZk},
     keys::TlsKeys,
+    msg::ServerIdentityDisclosure,
 };
+
+use super::transcript::VerifierTranscript;
 
 /// TLS Verifier state.
 pub trait VerifierState: sealed::Sealed {}
@@ -52,7 +51,7 @@ impl<C> std::fmt::Debug for CommitAccepted<C> {
 pub struct Committed {
     pub(crate) vm: VerifierZk,
     pub(crate) keys: TlsKeys,
-    pub(crate) tls_transcript: TlsTranscript,
+    pub(crate) tls_transcript: VerifierTranscript,
 }
 
 opaque_debug::implement!(Committed);
@@ -61,9 +60,9 @@ opaque_debug::implement!(Committed);
 pub struct Verify {
     pub(crate) vm: VerifierZk,
     pub(crate) keys: TlsKeys,
-    pub(crate) tls_transcript: TlsTranscript,
+    pub(crate) tls_transcript: VerifierTranscript,
     pub(crate) request: ProveRequest,
-    pub(crate) handshake: Option<(ServerName, HandshakeData)>,
+    pub(crate) identity: Option<ServerIdentityDisclosure>,
     pub(crate) transcript: Option<PartialTranscript>,
 }
 
@@ -82,4 +81,23 @@ mod sealed {
     impl<C> Sealed for super::CommitAccepted<C> {}
     impl Sealed for super::Committed {}
     impl Sealed for super::Verify {}
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn assert_state<T: VerifierState>() {}
+
+    #[test]
+    fn verifier_states_implement_marker_trait() {
+        assert_state::<Initialized>();
+        assert_state::<CommitStart<crate::Mpc>>();
+        assert_state::<CommitStart<crate::Proxy>>();
+        assert_state::<CommitAccepted<crate::Mpc>>();
+        assert_state::<CommitAccepted<crate::Proxy>>();
+        assert_state::<Committed>();
+        assert_state::<Verify>();
+        assert!(format!("{:?}", Initialized).contains("Initialized"));
+    }
 }

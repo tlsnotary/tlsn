@@ -6,13 +6,16 @@ use crate::{
     proxy::{References, SecretVisibility, VerifyDataCheck, alloc_proxy_refs},
 };
 use hmac_sha256::{KeySchedule13, Prf};
+use mpc_tls::HandshakeTrafficSecrets;
 use mpz_common::Context;
 use mpz_memory_core::MemoryExt;
 use mpz_vm_core::Execute;
 use serio::stream::IoStreamExt;
 use tlsn_core::{
     connection::TlsVersion,
-    transcript::{Tls13Metadata, TlsTranscript, peek_tls_version_and_sh_hash},
+    transcript::{
+        ServerFinishedTranscriptHash, Tls13Metadata, TlsTranscript, peek_tls_version_and_sh_hash,
+    },
 };
 
 /// The verifier's finalize output. The two verify-data checks are `Some` only
@@ -124,7 +127,7 @@ impl ProxyVerifier {
         recv: &[u8],
         conn_time: u64,
     ) -> Result<FinalizeOutput, TlsnError> {
-        let tls_transcript = TlsTranscript::builder()
+        let mut tls_transcript = TlsTranscript::builder()
             .time(conn_time)
             .tls_sent(sent)
             .tls_recv(recv)
@@ -192,6 +195,8 @@ impl ProxyVerifier {
         let sf_hash: [u8; 32] = tls_transcript.sf_hash(&cf_vd).ok_or_else(|| {
             TlsnError::internal().with_msg("server finished hash is missing from tls transcript")
         })?;
+        tls_transcript
+            .set_server_finished_transcript_hash(ServerFinishedTranscriptHash::new(sf_hash));
 
         self.prf
             .set_sf_hash(sf_hash)
@@ -236,6 +241,10 @@ impl ProxyVerifier {
         let output = TlsOutput {
             keys: TlsKeys::V1_2(refs.keys),
             tls_transcript,
+            tls12_handshake_transcript: None,
+            tls13_handshake_transcript: None,
+            tls13_handshake_raw: None,
+            tls13_handshake_secrets: None,
         };
 
         Ok((
@@ -310,18 +319,22 @@ impl ProxyVerifier {
         // learned secrets. This also computes `h3`. The app-epoch records are
         // framed from the prover-declared metadata (the verifier has no
         // application keys).
-        let tls_transcript = TlsTranscript::builder()
-            .time(conn_time)
-            .tls_sent(sent)
-            .tls_recv(recv)
-            .handshake_secrets(c_hs, s_hs)
-            .tls13_record_meta(metadata)
-            .build()
-            .map_err(|e| {
-                TlsnError::internal()
-                    .with_msg("verifier could not build tls 1.3 transcript")
-                    .with_source(e)
-            })?;
+        let (tls_transcript, tls13_handshake_transcript, tls13_handshake_raw) =
+            TlsTranscript::builder()
+                .time(conn_time)
+                .tls_sent(sent)
+                .tls_recv(recv)
+                .handshake_secrets(c_hs, s_hs)
+                .tls13_record_meta(metadata)
+                .build_with_tls13_evidence()
+                .map_err(|e| {
+                    TlsnError::internal()
+                        .with_msg("verifier could not build tls 1.3 transcript")
+                        .with_source(e)
+                })?;
+        let tls13_handshake_raw = tls13_handshake_raw.ok_or_else(|| {
+            TlsnError::internal().with_msg("verifier could not extract tls 1.3 handshake evidence")
+        })?;
         tracing::debug!("successfully parsed tls 1.3 transcript");
 
         let h3 = tls_transcript
@@ -352,6 +365,13 @@ impl ProxyVerifier {
                 server_write_mac_key: refs.server_write_mac_key13,
             },
             tls_transcript,
+            tls12_handshake_transcript: None,
+            tls13_handshake_transcript,
+            tls13_handshake_raw: Some(tls13_handshake_raw),
+            tls13_handshake_secrets: Some(HandshakeTrafficSecrets {
+                client: c_hs,
+                server: s_hs,
+            }),
         };
 
         Ok((self.ctx, self.vm, output, None, None))

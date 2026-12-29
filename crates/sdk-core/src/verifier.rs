@@ -2,8 +2,7 @@
 
 use tlsn::{
     Mpc, Proxy, Session, SessionHandle,
-    connection::{ConnectionInfo, ServerName, TranscriptLength},
-    transcript::ContentType,
+    connection::{ConnectionInfo, ServerName},
     verifier::{Verifier, VerifierCommitStart, state},
 };
 use tracing::info;
@@ -245,21 +244,9 @@ impl SdkVerifier {
             return Err(SdkError::invalid_state("verifier is not in accepted state"));
         };
 
-        let sent = verifier
-            .tls_transcript()
-            .sent()
-            .iter()
-            .filter(|record| record.typ == ContentType::ApplicationData)
-            .map(|record| record.ciphertext.len())
-            .sum::<usize>();
-
-        let received = verifier
-            .tls_transcript()
-            .recv()
-            .iter()
-            .filter(|record| record.typ == ContentType::ApplicationData)
-            .map(|record| record.ciphertext.len())
-            .sum::<usize>();
+        let transcript_length = verifier.transcript_length();
+        let sent = transcript_length.sent as usize;
+        let received = transcript_length.received as usize;
 
         crate::logging::log_transcript_size(
             sent,
@@ -269,12 +256,9 @@ impl SdkVerifier {
         );
 
         let connection_info = ConnectionInfo {
-            time: verifier.tls_transcript().time(),
-            version: verifier.tls_transcript().version(),
-            transcript_length: TranscriptLength {
-                sent: sent as u32,
-                received: received as u32,
-            },
+            time: verifier.connection_time(),
+            version: verifier.tls_version(),
+            transcript_length,
         };
 
         let (output, verifier) = verifier
@@ -325,5 +309,54 @@ impl SdkVerifier {
             .ok_or_else(|| SdkError::invalid_state("verifier session already finished"))?
             .finish()
             .await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::VerifierConfig;
+    use tlsn_server_fixture_certs::CA_CERT_DER;
+
+    fn config() -> VerifierConfig {
+        VerifierConfig::builder()
+            .root_certs(vec![CA_CERT_DER.to_vec()])
+            .build()
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn fresh_verifier_rejects_out_of_order_operations() {
+        let mut verifier = SdkVerifier::new(config());
+        assert!(!verifier.is_complete());
+
+        let err = verifier.setup().await.unwrap_err();
+        assert!(err.to_string().contains("connected state"));
+        let err = verifier.run().await.unwrap_err();
+        assert!(err.to_string().contains("accepted state"));
+        let err = verifier.verify().await.unwrap_err();
+        assert!(err.to_string().contains("accepted state"));
+        let err = match verifier.finish().await {
+            Err(err) => err,
+            Ok(_) => panic!("finish should fail before verify"),
+        };
+        assert!(err.to_string().contains("not complete"));
+
+        let err = verifier
+            .set_server_socket(futures::io::Cursor::new(Vec::new()))
+            .unwrap_err();
+        assert!(err.to_string().contains("accepted proxy state"));
+    }
+
+    #[tokio::test]
+    async fn verifier_setup_requires_connect() {
+        let mut verifier = SdkVerifier::new(config());
+        // setup consumes state and transitions to Error on failure.
+        assert!(verifier.setup().await.is_err());
+        let err = verifier
+            .connect(futures::io::Cursor::new(Vec::new()))
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("initialized state"));
     }
 }

@@ -15,7 +15,7 @@ use mpz_memory_core::DecodeFutureTyped;
 use serio::stream::IoStreamExt;
 use tlsn_core::{
     connection::{CertBinding, CertBindingV1_2, TlsVersion},
-    transcript::TlsTranscript,
+    transcript::{ServerFinishedTranscriptHash, TlsTranscript},
 };
 use tracing::debug;
 
@@ -43,6 +43,7 @@ pub(super) async fn run(
     let mut time = None;
     let mut expected_cf_vd = None;
     let mut expected_sf_vd = None;
+    let mut sf_hash = None;
 
     loop {
         let msg: Message = ctx.io_mut().expect_next().await?;
@@ -148,6 +149,7 @@ pub(super) async fn run(
                     return Err(MpcTlsError::hs("server finished VD already computed"));
                 }
 
+                sf_hash = Some(ServerFinishedTranscriptHash::new(handshake_hash));
                 prf.set_sf_hash(handshake_hash)?;
 
                 {
@@ -208,6 +210,7 @@ pub(super) async fn run(
         expected_cf_vd.ok_or(MpcTlsError::hs("client finished VD not computed"))?;
     let expected_sf_vd =
         expected_sf_vd.ok_or(MpcTlsError::hs("server finished VD not computed"))?;
+    let sf_hash = sf_hash.ok_or(MpcTlsError::hs("server finished hash not set"))?;
 
     let binding = CertBinding::V1_2(CertBindingV1_2 {
         client_random,
@@ -222,6 +225,7 @@ pub(super) async fn run(
         .time(time)
         .version(TlsVersion::V1_2)
         .certificate_binding(binding)
+        .server_finished_transcript_hash(sf_hash)
         .records_sent(sent_records)
         .records_recv(recv_records)
         .build()
@@ -230,4 +234,65 @@ pub(super) async fn run(
     verify_transcript(&transcript, expected_cf_vd, expected_sf_vd)?;
 
     Ok((ctx, transcript))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Role;
+    use crate::record_layer::RecordLayer;
+    use crate::record_layer::aead::MpcAesGcm;
+    use hmac_sha256::{MSMode, PrfConfig};
+    use mpz_common::context::test_st_context;
+    use mpz_core::{Block, bitvec::BitVec};
+    use mpz_ideal_vm::IdealVm;
+    use mpz_memory_core::{DecodeFuture, DecodeFutureTyped, Slice};
+    use mpz_share_conversion::ideal::ideal_share_convert;
+    use rand::SeedableRng;
+    use rand::rngs::StdRng;
+    use std::sync::Arc;
+    use tokio::sync::Mutex;
+
+    fn never(_: BitVec) -> [u8; 12] {
+        panic!("decode future must not be polled before the PMS output check")
+    }
+
+    fn dummy_future() -> DecodeFutureTyped<BitVec, [u8; 12]> {
+        let (fut, _op) = DecodeFuture::new(Slice::from_range_unchecked(0..0));
+        DecodeFutureTyped::new(fut, never)
+    }
+
+    #[tokio::test]
+    async fn tls12_run_requires_allocated_pms_output() {
+        let (ctx, _peer_ctx) = test_st_context(1024);
+        let vm: crate::Vm = Arc::new(Mutex::new(IdealVm::new()));
+        let mut rng = StdRng::seed_from_u64(11);
+        let (enc_c, _) =
+            ideal_share_convert::<mpz_fields::gf2_128::Gf2_128>(Block::random(&mut rng));
+        let (dec_c, _) =
+            ideal_share_convert::<mpz_fields::gf2_128::Gf2_128>(Block::random(&mut rng));
+        let record_layer = RecordLayer::new(
+            Role::Follower,
+            MpcAesGcm::new(enc_c, Role::Follower),
+            MpcAesGcm::new(dec_c, Role::Follower),
+        );
+        let core = MpcCore {
+            vm,
+            ke: None,
+            pms_out: None,
+            record_layer,
+        };
+        let prf = Prf::new(PrfConfig::new(
+            hmac_sha256::NetworkMode::Normal,
+            MSMode::Standard,
+        ));
+
+        let err = run(ctx, core, prf, dummy_future(), dummy_future())
+            .await
+            .unwrap_err();
+        assert!(
+            err.to_string()
+                .contains("padded PMS output is not allocated")
+        );
+    }
 }

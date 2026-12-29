@@ -1,5 +1,6 @@
+use crate::tls13::{HandshakeTrafficSecrets, Tls13HandshakeRaw};
 use crate::{
-    Config, Role, SessionKeysVersion,
+    Config, FinishedConnection, Role, SessionKeysVersion,
     config::named_group_from_curve,
     error::MpcTlsError,
     msg::Message,
@@ -35,7 +36,10 @@ use tls_core::{
         message::{OpaqueMessage, PlainMessage},
     },
 };
-use tlsn_core::{connection::TlsVersion, transcript::TlsTranscript};
+use tlsn_core::{
+    connection::TlsVersion,
+    transcript::{Tls12HandshakeTranscript, Tls13HandshakeTranscript, TlsTranscript},
+};
 
 use tracing::instrument;
 
@@ -97,6 +101,10 @@ enum State {
         ctx: Context,
         record_layer: RecordLayer,
         transcript: TlsTranscript,
+        tls12_handshake_transcript: Option<Tls12HandshakeTranscript>,
+        tls13_handshake_transcript: Option<Tls13HandshakeTranscript>,
+        tls13_raw: Option<Tls13HandshakeRaw>,
+        tls13_handshake_secrets: Option<HandshakeTrafficSecrets>,
     },
     Error,
 }
@@ -572,9 +580,32 @@ impl MpcTlsLeader {
     /// Closes the connection.
     #[instrument(name = "close_connection", level = "debug", skip_all, err)]
     pub(crate) async fn close_connection(&mut self) -> Result<(), MpcTlsError> {
-        let (ctx, record_layer, transcript) = match self.state.take() {
-            State::Active12(session) => session.close().await?,
-            State::Active13(session) => session.close().await?,
+        let (
+            ctx,
+            record_layer,
+            transcript,
+            tls12_handshake_transcript,
+            tls13_handshake_transcript,
+            tls13_raw,
+            tls13_handshake_secrets,
+        ) = match self.state.take() {
+            State::Active12(session) => {
+                let (ctx, record_layer, transcript, raw) = session.close().await?;
+                (ctx, record_layer, transcript, raw, None, None, None)
+            }
+            State::Active13(session) => {
+                let (ctx, record_layer, transcript, raw, handshake_raw, handshake_secrets) =
+                    session.close().await?;
+                (
+                    ctx,
+                    record_layer,
+                    transcript,
+                    None,
+                    raw,
+                    Some(handshake_raw),
+                    Some(handshake_secrets),
+                )
+            }
             state => {
                 let message = format!("can not close connection in state: {state:?}");
                 self.state = state;
@@ -586,6 +617,10 @@ impl MpcTlsLeader {
             ctx,
             record_layer,
             transcript,
+            tls12_handshake_transcript,
+            tls13_handshake_transcript,
+            tls13_raw,
+            tls13_handshake_secrets,
         };
 
         Ok(())
@@ -595,11 +630,24 @@ impl MpcTlsLeader {
         self.is_decrypting = enable;
     }
 
-    pub(crate) fn finish(&mut self) -> Option<(Context, TlsTranscript)> {
+    pub(crate) fn finish(&mut self) -> Option<FinishedConnection> {
         match self.state.take() {
             State::Closed {
-                ctx, transcript, ..
-            } => Some((ctx, transcript)),
+                ctx,
+                transcript,
+                tls12_handshake_transcript,
+                tls13_handshake_transcript,
+                tls13_raw,
+                tls13_handshake_secrets,
+                ..
+            } => Some((
+                ctx,
+                transcript,
+                tls12_handshake_transcript,
+                tls13_handshake_transcript,
+                tls13_raw,
+                tls13_handshake_secrets,
+            )),
             state => {
                 self.state = state;
                 None
@@ -648,5 +696,79 @@ impl std::fmt::Debug for State {
 impl std::fmt::Display for State {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         std::fmt::Debug::fmt(self, f)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use mpz_common::context::test_st_context;
+    use mpz_core::Block;
+    use mpz_ideal_vm::IdealVm;
+    use mpz_ot::ideal::rcot::ideal_rcot;
+    use mpz_ot::rcot::shared::{SharedRCOTReceiver, SharedRCOTSender};
+    use rand::SeedableRng;
+    use rand::rngs::StdRng;
+    use std::sync::Arc;
+    use tokio::sync::Mutex;
+
+    fn make_leader(tls_version: TlsVersion) -> MpcTlsLeader {
+        let config = Config::builder()
+            .max_sent(0)
+            .max_recv_online(0)
+            .max_recv(0)
+            .tls_version(tls_version)
+            .build()
+            .unwrap();
+        let (ctx, _peer_ctx) = test_st_context(1024);
+        let mut rng = StdRng::seed_from_u64(7);
+        let (send, recv) = ideal_rcot(Block::random(&mut rng), Block::random(&mut rng));
+        let cot_send = SharedRCOTSender::new(send);
+        let cot_recv = SharedRCOTReceiver::new(recv);
+        let vm: crate::Vm = Arc::new(Mutex::new(IdealVm::new()));
+        MpcTlsLeader::new(config, ctx, vm, cot_send, cot_recv)
+    }
+
+    #[test]
+    fn state_display_and_debug_match() {
+        assert_eq!(format!("{:?}", State::Error), "Error");
+        assert_eq!(format!("{}", State::Error), "Error");
+    }
+
+    #[test]
+    fn fresh_leader_reports_state_errors_and_finish_none() {
+        let mut leader = make_leader(TlsVersion::V1_2);
+        assert!(leader.finish().is_none());
+        assert!(leader.is_empty());
+        assert!(leader.next_incoming().is_err());
+        assert!(leader.next_outgoing().is_err());
+        assert!(leader.client_key_shares().is_err());
+        leader.enable_decryption(true);
+        leader.set_tls13_handshake_raw(vec![1], vec![2]);
+        leader.set_tls12_sf_transcript(vec![3]);
+        // The state is still Init: finish remains unavailable.
+        assert!(leader.finish().is_none());
+    }
+
+    #[tokio::test]
+    async fn fresh_leader_rejects_async_transitions() {
+        let mut leader = make_leader(TlsVersion::V1_2);
+        let err = leader.close_connection().await.unwrap_err();
+        assert!(
+            err.to_string()
+                .contains("can not close connection in state: Init")
+        );
+        // Calling close again after failure still sees Init because failure restores state.
+        let err = leader.close_connection().await.unwrap_err();
+        assert!(
+            err.to_string()
+                .contains("can not close connection in state: Init")
+        );
+
+        assert!(leader.flush().await.is_err());
+        assert!(leader.start_traffic().await.is_err());
+        assert!(leader.get_client_finished_vd(vec![0; 32]).await.is_err());
+        assert!(leader.get_server_finished_vd(vec![0; 32]).await.is_err());
+        assert!(leader.finish_server_handshake(vec![0; 32]).await.is_err());
     }
 }

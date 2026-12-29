@@ -38,6 +38,21 @@
 //! which can be used to verify aspects of a TLS connection, such as the
 //! server's identity, and facts about the transcript.
 //!
+//! # Server identity
+//!
+//! The Prover does not disclose the server identity to the Notary: the Notary
+//! never receives or verifies the server's certificate or name. Instead, the
+//! Prover discloses the server identity only in the
+//! [`Presentation`](crate::presentation::Presentation), where the Verifier
+//! validates it against their own trust anchors.
+//!
+//! This is a protocol data-flow property, not protection against an observer
+//! with access to the Prover↔Server traffic: in TLS 1.2 the server certificate
+//! travels in plaintext during the handshake, and in TLS 1.3 the Notary holds
+//! the server handshake traffic secret and could decrypt a captured handshake
+//! flight to recover the certificate. Hidden server identity is also supported
+//! only in MPC mode; proxy mode exposes the identity to the verifier.
+//!
 //! # Extensions
 //!
 //! An attestation may be extended using [`Extension`] fields included in the
@@ -145,7 +160,7 @@
 //!
 //! let transcript_proof = builder.build()?;
 //!
-//! // Most cases we will also disclose the server identity.
+//! // Every presentation includes the server identity proof.
 //! let identity_proof = secrets.identity_proof();
 //!
 //! // Now we can construct the presentation.
@@ -208,6 +223,7 @@
 #![deny(clippy::all)]
 #![forbid(unsafe_code)]
 
+mod body;
 mod builder;
 mod config;
 pub mod connection;
@@ -228,21 +244,13 @@ use std::fmt;
 use rand::distr::{Distribution, StandardUniform};
 use serde::{Deserialize, Serialize};
 
-use tlsn_core::{
-    connection::{CertBinding, ConnectionInfo},
-    hash::{Hash, HashAlgorithm, TypedHash},
-    merkle::MerkleTree,
-    transcript::TranscriptCommitment,
-};
+use tlsn_core::hash::TypedHash;
 
 use crate::{
-    connection::ServerCertCommitment,
-    hash::HashAlgorithmExt,
-    presentation::PresentationBuilder,
-    serialize::impl_domain_separator,
-    signing::{Signature, VerifyingKey},
+    presentation::PresentationBuilder, serialize::impl_domain_separator, signing::Signature,
 };
 
+pub use body::{Body, Tls12Body, Tls13Body};
 pub use builder::{AttestationBuilder, AttestationBuilderError};
 pub use config::{AttestationConfig, AttestationConfigBuilder, AttestationConfigError};
 pub use extension::{Extension, InvalidExtension};
@@ -250,7 +258,7 @@ pub use proof::{AttestationError, AttestationProof};
 pub use provider::CryptoProvider;
 pub use secrets::Secrets;
 /// Current version of attestations.
-pub const VERSION: Version = Version(1);
+pub const VERSION: Version = Version(2);
 
 /// Unique identifier for an attestation.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -331,106 +339,6 @@ pub struct Header {
 
 impl_domain_separator!(Header);
 
-/// Attestation body.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct Body {
-    verifying_key: Field<VerifyingKey>,
-    connection_info: Field<ConnectionInfo>,
-    cert_binding: Field<CertBinding>,
-    cert_commitment: Field<ServerCertCommitment>,
-    extensions: Vec<Field<Extension>>,
-    transcript_commitments: Vec<Field<TranscriptCommitment>>,
-}
-
-impl Body {
-    /// Returns an iterator over the extensions.
-    pub fn extensions(&self) -> impl Iterator<Item = &Extension> {
-        self.extensions.iter().map(|field| &field.data)
-    }
-
-    /// Returns the attestation verifying key.
-    pub fn verifying_key(&self) -> &VerifyingKey {
-        &self.verifying_key.data
-    }
-
-    /// Computes the Merkle root of the attestation fields.
-    ///
-    /// This is only used when building an attestation.
-    pub(crate) fn root(&self, hasher: &dyn HashAlgorithm) -> TypedHash {
-        let mut tree = MerkleTree::new(hasher.id());
-        let fields = self
-            .hash_fields(hasher)
-            .into_iter()
-            .map(|(_, hash)| hash)
-            .collect::<Vec<_>>();
-        tree.insert(hasher, fields);
-        tree.root()
-    }
-
-    /// Returns the fields of the body hashed and sorted by id.
-    ///
-    /// Each field is hashed with a domain separator to mitigate type confusion
-    /// attacks.
-    ///
-    /// # Note
-    ///
-    /// The order of fields is not stable across versions.
-    pub(crate) fn hash_fields(&self, hasher: &dyn HashAlgorithm) -> Vec<(FieldId, Hash)> {
-        // CRITICAL: ensure all fields are included! If a new field is added to
-        // the struct without including it here, it will not be included
-        // in the attestation.
-        let Self {
-            verifying_key,
-            connection_info: conn_info,
-            cert_binding,
-            cert_commitment,
-            extensions,
-            transcript_commitments,
-        } = self;
-
-        let mut fields: Vec<(FieldId, Hash)> = vec![
-            (verifying_key.id, hasher.hash_separated(&verifying_key.data)),
-            (conn_info.id, hasher.hash_separated(&conn_info.data)),
-            (cert_binding.id, hasher.hash_separated(&cert_binding.data)),
-            (
-                cert_commitment.id,
-                hasher.hash_separated(&cert_commitment.data),
-            ),
-        ];
-
-        for field in extensions.iter() {
-            fields.push((field.id, hasher.hash_separated(&field.data)));
-        }
-
-        for field in transcript_commitments.iter() {
-            fields.push((field.id, hasher.hash_separated(&field.data)));
-        }
-
-        fields.sort_by_key(|(id, _)| *id);
-        fields
-    }
-
-    /// Returns the connection information.
-    pub(crate) fn connection_info(&self) -> &ConnectionInfo {
-        &self.connection_info.data
-    }
-
-    /// Returns the certificate binding.
-    pub(crate) fn cert_binding(&self) -> &CertBinding {
-        &self.cert_binding.data
-    }
-
-    /// Returns the commitment to a server certificate.
-    pub(crate) fn cert_commitment(&self) -> &ServerCertCommitment {
-        &self.cert_commitment.data
-    }
-
-    /// Returns the transcript commitments.
-    pub(crate) fn transcript_commitments(&self) -> impl Iterator<Item = &TranscriptCommitment> {
-        self.transcript_commitments.iter().map(|field| &field.data)
-    }
-}
-
 /// An attestation document.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Attestation {
@@ -454,5 +362,69 @@ impl Attestation {
         provider: &'a CryptoProvider,
     ) -> PresentationBuilder<'a> {
         PresentationBuilder::new(provider, self)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::serialize::{CanonicalSerialize, DomainSeparator};
+
+    #[test]
+    fn field_id_increments_and_displays() {
+        let mut id = FieldId::default();
+        assert_eq!(id.to_string(), "0");
+        let first: Field<u8> = id.next(1);
+        let second: Field<u8> = id.next(2);
+        assert_eq!(first.id, FieldId(0));
+        assert_eq!(second.id, FieldId(1));
+        assert_eq!(id, FieldId(2));
+        assert!(first.id < second.id);
+    }
+
+    #[test]
+    fn uid_and_version_serde_and_domain_separation() {
+        let uid = Uid::from([7; 16]);
+        assert_eq!(uid.0, [7; 16]);
+        let encoded = bcs::to_bytes(&uid).unwrap();
+        let decoded: Uid = bcs::from_bytes(&encoded).unwrap();
+        assert_eq!(decoded, uid);
+
+        let version = VERSION.clone();
+        let encoded = bcs::to_bytes(&version).unwrap();
+        let decoded: Version = bcs::from_bytes(&encoded).unwrap();
+        assert_eq!(decoded, version);
+
+        assert_eq!(version.domain().len(), 16);
+        assert_eq!(
+            CanonicalSerialize::serialize(&uid),
+            CanonicalSerialize::serialize(&uid)
+        );
+        assert_eq!(version.domain(), version.domain());
+    }
+
+    #[test]
+    fn header_roundtrips_bcs_and_has_stable_domain() {
+        let header = Header {
+            id: Uid::from([1; 16]),
+            version: VERSION.clone(),
+            root: TypedHash {
+                alg: tlsn_core::hash::HashAlgId::BLAKE3,
+                value: tlsn_core::hash::Hash::default(),
+            },
+        };
+        let encoded = bcs::to_bytes(&header).unwrap();
+        let decoded: Header = bcs::from_bytes(&encoded).unwrap();
+        assert_eq!(decoded, header);
+        assert_eq!(header.domain().len(), 16);
+        assert_eq!(header.domain(), header.clone().domain());
+    }
+
+    #[test]
+    fn field_kind_repr_is_stable() {
+        assert_eq!(FieldKind::ConnectionInfo as u8, 0x01);
+        assert_eq!(FieldKind::CertBinding as u8, 0x02);
+        assert_eq!(FieldKind::ServerIdentityCommitment as u8, 0x03);
+        assert_eq!(FieldKind::PlaintextHash as u8, 0x05);
     }
 }

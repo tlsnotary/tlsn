@@ -11,7 +11,7 @@ use aes_gcm::{
     aead::{Aead, generic_array::GenericArray},
 };
 use hmac::{Hmac, Mac};
-use sha2::Sha256;
+use sha2::{Digest, Sha256};
 use tls_core::cipher::{TAG_LEN, make_tls13_aad};
 
 use super::TlsTranscriptError;
@@ -23,6 +23,23 @@ const IV_LEN: usize = 12;
 const LABEL_PREFIX: &[u8] = b"tls13 ";
 
 type HmacSha256 = Hmac<Sha256>;
+
+/// Hash commitment over the raw encrypted TLS 1.3 server handshake-epoch
+/// records.
+///
+/// The domain separator and per-record length prefixes make the commitment
+/// unambiguous about record boundaries.
+pub fn tls13_flight_commitment(records: &[Vec<u8>]) -> [u8; 32] {
+    let mut hasher = Sha256::new();
+    hasher.update(b"tlsn tls13 handshake flight");
+
+    for record in records {
+        hasher.update((record.len() as u32).to_be_bytes());
+        hasher.update(record);
+    }
+
+    hasher.finalize().into()
+}
 
 /// HKDF-Expand-Label (RFC 8446 §7.1).
 ///
@@ -459,5 +476,27 @@ mod tests {
             assert_eq!(rec_type, typ);
             assert_eq!(rec_content, content);
         }
+    }
+
+    #[test]
+    fn flight_commitment_binds_record_boundaries_and_content() {
+        let records = vec![b"abc".to_vec(), b"def".to_vec()];
+        let commitment = tls13_flight_commitment(&records);
+        assert_eq!(commitment, tls13_flight_commitment(&records));
+        assert_ne!(commitment, tls13_flight_commitment(&[]));
+
+        // Concatenating the records must not produce the same commitment as
+        // keeping them as separate records.
+        let joined = vec![b"abcdef".to_vec()];
+        assert_ne!(commitment, tls13_flight_commitment(&joined));
+
+        // Reordering records changes the commitment.
+        let reordered = vec![b"def".to_vec(), b"abc".to_vec()];
+        assert_ne!(commitment, tls13_flight_commitment(&reordered));
+
+        // Any content change changes the commitment.
+        let mut tampered = records.clone();
+        tampered[0][0] ^= 1;
+        assert_ne!(commitment, tls13_flight_commitment(&tampered));
     }
 }

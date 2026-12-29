@@ -4,7 +4,7 @@ use crate::types::{
     Handler, HandlerAction, HandlerParams, HandlerPart, HandlerType, HashAlgorithm,
 };
 
-use super::compute_reveal;
+use super::{compute_reveal, compute_reveal_with_server_identity};
 
 const REQUEST: &[u8] = b"GET /api/users HTTP/1.1\r\n\
 Host: api.example.com\r\n\
@@ -656,4 +656,16 @@ fn test_mixed_hash_algorithms_per_range() {
     assert_eq!(commit.recv.len(), 2);
     assert_eq!(commit.recv[0].algorithm, HashAlgorithm::Sha256);
     assert_eq!(commit.recv[1].algorithm, HashAlgorithm::Keccak256);
+}
+
+#[test]
+fn test_compute_reveal_server_identity_defaults_and_can_be_hidden() {
+    let output = compute_reveal(REQUEST, RESPONSE, &[]).unwrap();
+    assert!(output.reveal.server_identity);
+
+    let hidden = compute_reveal_with_server_identity(REQUEST, RESPONSE, &[], false).unwrap();
+    assert!(!hidden.reveal.server_identity);
+
+    let revealed = compute_reveal_with_server_identity(REQUEST, RESPONSE, &[], true).unwrap();
+    assert!(revealed.reveal.server_identity);
 }

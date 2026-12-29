@@ -9,7 +9,7 @@ use tls_core::{
     msgs::{
         codec::Reader,
         enums::{
-            ContentType as TlsContentType, HandshakeType, NamedGroup, ProtocolVersion,
+            CipherSuite, ContentType as TlsContentType, HandshakeType, NamedGroup, ProtocolVersion,
             SignatureScheme,
         },
         handshake::{HandshakeMessagePayload, HandshakePayload, KeyExchangeAlgorithm},
@@ -26,10 +26,13 @@ use crate::{
 };
 
 use super::super::{
-    ContentType, Record, Tls12Transcript, TlsTranscript, TlsTranscriptBody, TlsTranscriptBuilder,
-    TlsTranscriptError,
+    ContentType, ParsedTls12Handshake, Record, Tls12Transcript, TlsTranscript, TlsTranscriptBody,
+    TlsTranscriptBuilder, TlsTranscriptError,
 };
-use super::common::{HandshakeMsgInfo, extract_client_sni, scan_handshake_messages, validate_seq};
+use super::common::{
+    HandshakeMsgInfo, extract_client_sni, extract_client_sni_from_client_hello,
+    scan_handshake_messages, validate_seq,
+};
 
 #[derive(Debug, Clone)]
 pub(crate) struct SfHashInput {
@@ -56,6 +59,190 @@ fn parse_handshake_stream(
         messages.push(msg);
     }
     Ok((handshake_bytes, messages))
+}
+
+fn read_handshake_message(
+    reader: &mut Reader,
+    what: &str,
+) -> Result<HandshakeMessagePayload, TlsTranscriptError> {
+    HandshakeMessagePayload::read_version(reader, ProtocolVersion::TLSv1_2).ok_or_else(|| {
+        TlsTranscriptError::parse(format!(
+            "failed to parse {what} in TLS 1.2 handshake transcript"
+        ))
+    })
+}
+
+/// Strictly parses a canonical TLS 1.2 handshake transcript
+/// (`ClientHello..client Finished`) into its authenticated facts.
+pub(crate) fn parse_tls12_handshake_transcript(
+    bytes: &[u8],
+) -> Result<ParsedTls12Handshake, TlsTranscriptError> {
+    if bytes.is_empty() {
+        return Err(TlsTranscriptError::parse(
+            "empty TLS 1.2 handshake transcript",
+        ));
+    }
+
+    let mut reader = Reader::init(bytes);
+    let mut sent = Vec::new();
+    let mut recv = Vec::new();
+
+    let client_hello = read_handshake_message(&mut reader, "ClientHello")?;
+    let sni = match &client_hello.payload {
+        HandshakePayload::ClientHello(ch) => extract_client_sni_from_client_hello(ch)?,
+        _ => {
+            return Err(TlsTranscriptError::parse(
+                "first TLS 1.2 handshake message is not ClientHello",
+            ));
+        }
+    };
+    sent.push(client_hello);
+
+    let server_hello = read_handshake_message(&mut reader, "ServerHello")?;
+    let server_hello_payload = match &server_hello.payload {
+        HandshakePayload::ServerHello(sh) => sh,
+        _ => {
+            return Err(TlsTranscriptError::parse(
+                "expected ServerHello after ClientHello",
+            ));
+        }
+    };
+    if server_hello_payload.legacy_version != ProtocolVersion::TLSv1_2 {
+        return Err(TlsTranscriptError::parse(
+            "ServerHello does not select TLS 1.2",
+        ));
+    }
+    if !matches!(
+        server_hello_payload.cipher_suite,
+        CipherSuite::TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256
+            | CipherSuite::TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256
+    ) {
+        return Err(TlsTranscriptError::parse(format!(
+            "unsupported TLS 1.2 cipher suite: {:?}",
+            server_hello_payload.cipher_suite
+        )));
+    }
+    recv.push(server_hello);
+
+    let certificate = read_handshake_message(&mut reader, "Certificate")?;
+    let has_certs = match &certificate.payload {
+        HandshakePayload::Certificate(certs) => !certs.is_empty(),
+        _ => {
+            return Err(TlsTranscriptError::parse(
+                "expected Certificate after ServerHello",
+            ));
+        }
+    };
+    if !has_certs {
+        return Err(TlsTranscriptError::parse(
+            "server Certificate chain is empty",
+        ));
+    }
+    recv.push(certificate);
+
+    let next = read_handshake_message(&mut reader, "CertificateStatus or ServerKeyExchange")?;
+    let next = if matches!(&next.payload, HandshakePayload::CertificateStatus(_)) {
+        recv.push(next);
+        read_handshake_message(&mut reader, "ServerKeyExchange")?
+    } else {
+        next
+    };
+    if !matches!(&next.payload, HandshakePayload::ServerKeyExchange(_)) {
+        return Err(TlsTranscriptError::parse(
+            "expected ServerKeyExchange in TLS 1.2 handshake transcript",
+        ));
+    }
+    recv.push(next);
+
+    let next = read_handshake_message(&mut reader, "CertificateRequest or ServerHelloDone")?;
+    let (next, certificate_requested) =
+        if matches!(&next.payload, HandshakePayload::CertificateRequest(_)) {
+            recv.push(next);
+            (
+                read_handshake_message(&mut reader, "ServerHelloDone")?,
+                true,
+            )
+        } else {
+            (next, false)
+        };
+    if !matches!(&next.payload, HandshakePayload::ServerHelloDone) {
+        return Err(TlsTranscriptError::parse(
+            "expected ServerHelloDone in TLS 1.2 handshake transcript",
+        ));
+    }
+    recv.push(next);
+
+    if certificate_requested {
+        let client_certificate = read_handshake_message(&mut reader, "client Certificate")?;
+        let client_cert_nonempty = match &client_certificate.payload {
+            HandshakePayload::Certificate(certs) => !certs.is_empty(),
+            _ => {
+                return Err(TlsTranscriptError::parse(
+                    "expected client Certificate after CertificateRequest",
+                ));
+            }
+        };
+        sent.push(client_certificate);
+
+        if client_cert_nonempty {
+            let certificate_verify = read_handshake_message(&mut reader, "CertificateVerify")?;
+            if !matches!(
+                &certificate_verify.payload,
+                HandshakePayload::CertificateVerify(_)
+            ) {
+                return Err(TlsTranscriptError::parse(
+                    "expected CertificateVerify after client Certificate",
+                ));
+            }
+            sent.push(certificate_verify);
+        }
+    }
+
+    let client_key_exchange = read_handshake_message(&mut reader, "ClientKeyExchange")?;
+    match &client_key_exchange.payload {
+        HandshakePayload::ClientKeyExchange(payload) if !payload.0.is_empty() => {
+            sent.push(client_key_exchange);
+        }
+        _ => {
+            return Err(TlsTranscriptError::parse(
+                "expected non-empty ClientKeyExchange in TLS 1.2 handshake transcript",
+            ));
+        }
+    }
+
+    let client_finished = read_handshake_message(&mut reader, "client Finished")?;
+    let client_finished_vd: [u8; 12] = match &client_finished.payload {
+        HandshakePayload::Finished(verify_data) => {
+            verify_data.0.as_slice().try_into().map_err(|_| {
+                TlsTranscriptError::parse("TLS 1.2 client Finished verify data must be 12 bytes")
+            })?
+        }
+        _ => {
+            return Err(TlsTranscriptError::parse(
+                "expected client Finished as last handshake message in TLS 1.2 transcript",
+            ));
+        }
+    };
+    sent.push(client_finished);
+
+    if reader.any_left() {
+        return Err(TlsTranscriptError::parse(
+            "trailing bytes after client Finished in TLS 1.2 handshake transcript",
+        ));
+    }
+
+    let (version, handshake) = extract_handshake(&sent, &recv)?;
+    if version != TlsVersion::V1_2 {
+        return Err(TlsTranscriptError::parse(
+            "TLS 1.2 handshake transcript does not select TLS 1.2",
+        ));
+    }
+
+    Ok(ParsedTls12Handshake {
+        sni,
+        handshake,
+        client_finished_vd,
+    })
 }
 
 /// Validate handshake-message bounds and compute the two
@@ -506,6 +693,7 @@ impl<'a> TlsTranscriptBuilder<'a> {
                 cf_hash,
                 session_hash,
                 sf_hash,
+                server_finished_transcript_hash: self.server_finished_transcript_hash,
             }),
         };
 
@@ -548,13 +736,17 @@ impl<'a> TlsTranscriptBuilder<'a> {
 mod tests {
     use super::super::common::parse_raw_records;
     use super::*;
-    use tls_core::msgs::{
-        base::Payload,
-        codec::Codec,
-        enums::HandshakeType,
-        handshake::{
-            DigitallySignedStruct, ECDHEServerKeyExchange, ServerECDHParams,
-            ServerKeyExchangePayload,
+    use crate::transcript::{ServerFinishedTranscriptHash, Tls12HandshakeTranscript};
+    use tls_core::{
+        key,
+        msgs::{
+            base::Payload,
+            codec::Codec,
+            enums::{CipherSuite, Compression, HandshakeType, ProtocolVersion},
+            handshake::{
+                ClientExtension, ClientHelloPayload, DigitallySignedStruct, ECDHEServerKeyExchange,
+                Random, ServerECDHParams, ServerHelloPayload, ServerKeyExchangePayload, SessionID,
+            },
         },
     };
     use tls_server_fixture::SERVER_CERT_DER;
@@ -584,6 +776,111 @@ mod tests {
                 Payload::new(bytes),
             )),
         }
+    }
+
+    #[test]
+    fn test_parse_tls12_handshake_transcript() {
+        use crate::transcript::{ServerFinishedTranscriptHash, Tls12HandshakeTranscript};
+        use tls_core::{
+            key::Certificate,
+            msgs::{
+                enums::{CipherSuite, Compression, ProtocolVersion},
+                handshake::{
+                    ClientExtension, ClientHelloPayload, Random, ServerHelloPayload, SessionID,
+                },
+            },
+        };
+
+        let client_hello = HandshakeMessagePayload {
+            typ: HandshakeType::ClientHello,
+            payload: HandshakePayload::ClientHello(ClientHelloPayload {
+                client_version: ProtocolVersion::TLSv1_2,
+                random: Random([1; 32]),
+                session_id: SessionID::empty(),
+                cipher_suites: vec![CipherSuite::TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256],
+                compression_methods: vec![Compression::Null],
+                extensions: vec![ClientExtension::make_sni(
+                    pki_types::DnsName::try_from("example.com")
+                        .unwrap()
+                        .to_owned(),
+                )],
+            }),
+        };
+        let server_hello = HandshakeMessagePayload {
+            typ: HandshakeType::ServerHello,
+            payload: HandshakePayload::ServerHello(ServerHelloPayload {
+                legacy_version: ProtocolVersion::TLSv1_2,
+                random: Random([2; 32]),
+                session_id: SessionID::empty(),
+                cipher_suite: CipherSuite::TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256,
+                compression_method: Compression::Null,
+                extensions: vec![],
+            }),
+        };
+        let certificate = HandshakeMessagePayload {
+            typ: HandshakeType::Certificate,
+            payload: HandshakePayload::Certificate(vec![Certificate(SERVER_CERT_DER.to_vec())]),
+        };
+        let server_key_exchange =
+            server_key_exchange_message(NamedGroup::secp256r1, vec![0x04; 65]);
+        let server_hello_done = HandshakeMessagePayload {
+            typ: HandshakeType::ServerHelloDone,
+            payload: HandshakePayload::ServerHelloDone,
+        };
+        let client_key_exchange = HandshakeMessagePayload {
+            typ: HandshakeType::ClientKeyExchange,
+            payload: HandshakePayload::ClientKeyExchange(Payload::new(vec![0x04; 65])),
+        };
+        let client_finished = HandshakeMessagePayload {
+            typ: HandshakeType::Finished,
+            payload: HandshakePayload::Finished(Payload::new(vec![0xAA; 12])),
+        };
+
+        let messages = [
+            client_hello,
+            server_hello,
+            certificate,
+            server_key_exchange,
+            server_hello_done,
+            client_key_exchange,
+            client_finished,
+        ];
+        let mut transcript_bytes = Vec::new();
+        for message in &messages {
+            transcript_bytes.extend_from_slice(&message.get_encoding());
+        }
+
+        let expected_hash =
+            ServerFinishedTranscriptHash::new(Sha256::digest(&transcript_bytes).into());
+        let parsed = Tls12HandshakeTranscript::new(transcript_bytes.clone())
+            .verify(&expected_hash)
+            .unwrap();
+        assert_eq!(parsed.sni().unwrap().to_string(), "example.com");
+        assert_eq!(parsed.handshake().certs.len(), 1);
+        assert_eq!(parsed.handshake().certs[0].0, SERVER_CERT_DER);
+        assert_eq!(parsed.handshake().sig.sig, vec![1, 2, 3]);
+        assert_eq!(parsed.client_finished_vd(), &[0xAA; 12]);
+        let CertBinding::V1_2(binding) = &parsed.handshake().binding else {
+            panic!("expected TLS 1.2 binding");
+        };
+        assert_eq!(binding.client_random, [1; 32]);
+        assert_eq!(binding.server_random, [2; 32]);
+
+        let wrong_hash = ServerFinishedTranscriptHash::new([0; 32]);
+        assert!(
+            Tls12HandshakeTranscript::new(transcript_bytes.clone())
+                .verify(&wrong_hash)
+                .is_err()
+        );
+
+        transcript_bytes.push(0);
+        let trailing_hash =
+            ServerFinishedTranscriptHash::new(Sha256::digest(&transcript_bytes).into());
+        assert!(
+            Tls12HandshakeTranscript::new(transcript_bytes)
+                .verify(&trailing_hash)
+                .is_err()
+        );
     }
 
     #[test]
@@ -738,5 +1035,247 @@ mod tests {
         assert_eq!(transcript.recv().len(), MSG_COUNT + 1);
         assert_eq!(transcript.sent()[0].seq, 0);
         assert_eq!(transcript.recv()[0].seq, 0);
+    }
+
+    fn client_hello(sni: bool) -> HandshakeMessagePayload {
+        let extensions = if sni {
+            vec![ClientExtension::make_sni(
+                pki_types::DnsName::try_from("example.com")
+                    .unwrap()
+                    .to_owned(),
+            )]
+        } else {
+            vec![]
+        };
+        HandshakeMessagePayload {
+            typ: HandshakeType::ClientHello,
+            payload: HandshakePayload::ClientHello(ClientHelloPayload {
+                client_version: ProtocolVersion::TLSv1_2,
+                random: Random([1; 32]),
+                session_id: SessionID::empty(),
+                cipher_suites: vec![CipherSuite::TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256],
+                compression_methods: vec![Compression::Null],
+                extensions,
+            }),
+        }
+    }
+
+    fn server_hello(version: ProtocolVersion, suite: CipherSuite) -> HandshakeMessagePayload {
+        HandshakeMessagePayload {
+            typ: HandshakeType::ServerHello,
+            payload: HandshakePayload::ServerHello(ServerHelloPayload {
+                legacy_version: version,
+                random: Random([2; 32]),
+                session_id: SessionID::empty(),
+                cipher_suite: suite,
+                compression_method: Compression::Null,
+                extensions: vec![],
+            }),
+        }
+    }
+
+    fn certificate(certs: Vec<key::Certificate>) -> HandshakeMessagePayload {
+        HandshakeMessagePayload {
+            typ: HandshakeType::Certificate,
+            payload: HandshakePayload::Certificate(certs),
+        }
+    }
+
+    fn server_hello_done() -> HandshakeMessagePayload {
+        HandshakeMessagePayload {
+            typ: HandshakeType::ServerHelloDone,
+            payload: HandshakePayload::ServerHelloDone,
+        }
+    }
+
+    fn client_key_exchange(bytes: Vec<u8>) -> HandshakeMessagePayload {
+        HandshakeMessagePayload {
+            typ: HandshakeType::ClientKeyExchange,
+            payload: HandshakePayload::ClientKeyExchange(Payload::new(bytes)),
+        }
+    }
+
+    fn client_finished(vd: Vec<u8>) -> HandshakeMessagePayload {
+        HandshakeMessagePayload {
+            typ: HandshakeType::Finished,
+            payload: HandshakePayload::Finished(Payload::new(vd)),
+        }
+    }
+
+    fn encode(messages: &[HandshakeMessagePayload]) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        for message in messages {
+            bytes.extend_from_slice(&message.get_encoding());
+        }
+        bytes
+    }
+
+    fn base_messages() -> Vec<HandshakeMessagePayload> {
+        vec![
+            client_hello(true),
+            server_hello(
+                ProtocolVersion::TLSv1_2,
+                CipherSuite::TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256,
+            ),
+            certificate(vec![key::Certificate(SERVER_CERT_DER.to_vec())]),
+            server_key_exchange_message(NamedGroup::secp256r1, vec![0x04; 65]),
+            server_hello_done(),
+            client_key_exchange(vec![0x04; 65]),
+            client_finished(vec![0xAA; 12]),
+        ]
+    }
+
+    fn parse(bytes: &[u8]) -> Result<ParsedTls12Handshake, TlsTranscriptError> {
+        let hash = ServerFinishedTranscriptHash::new(Sha256::digest(bytes).into());
+        Tls12HandshakeTranscript::new(bytes.to_vec()).verify(&hash)
+    }
+
+    #[test]
+    fn tls12_parser_accepts_certificate_status_and_client_auth() {
+        let mut messages = base_messages();
+        // Insert CertificateStatus after Certificate and CertificateRequest
+        // before ServerHelloDone, plus client Certificate/CertificateVerify.
+        messages.insert(
+            3,
+            HandshakeMessagePayload {
+                typ: HandshakeType::CertificateStatus,
+                payload: HandshakePayload::CertificateStatus(
+                    tls_core::msgs::handshake::CertificateStatus::new(vec![1, 2, 3]),
+                ),
+            },
+        );
+        messages.insert(
+            5,
+            HandshakeMessagePayload {
+                typ: HandshakeType::CertificateRequest,
+                payload: HandshakePayload::CertificateRequest(
+                    tls_core::msgs::handshake::CertificateRequestPayload {
+                        certtypes: vec![],
+                        sigschemes: vec![SignatureScheme::RSA_PKCS1_SHA256],
+                        canames: vec![],
+                    },
+                ),
+            },
+        );
+        let cke_pos = messages
+            .iter()
+            .position(|m| matches!(m.payload, HandshakePayload::ClientKeyExchange(_)))
+            .unwrap();
+        messages.insert(
+            cke_pos,
+            HandshakeMessagePayload {
+                typ: HandshakeType::CertificateVerify,
+                payload: HandshakePayload::CertificateVerify(DigitallySignedStruct::new(
+                    SignatureScheme::RSA_PKCS1_SHA256,
+                    vec![9, 9],
+                )),
+            },
+        );
+        messages.insert(
+            cke_pos,
+            certificate(vec![key::Certificate(SERVER_CERT_DER.to_vec())]),
+        );
+
+        let bytes = encode(&messages);
+        let parsed = parse(&bytes).unwrap();
+        assert_eq!(parsed.handshake().certs[0].0, SERVER_CERT_DER);
+        assert_eq!(parsed.client_finished_vd(), &[0xAA; 12]);
+    }
+
+    #[test]
+    fn tls12_parser_accepts_empty_client_certificate_without_verify() {
+        let messages = base_messages();
+        let shd_pos = messages
+            .iter()
+            .position(|m| matches!(m.payload, HandshakePayload::ServerHelloDone))
+            .unwrap();
+        let mut with_cert_request = base_messages();
+        with_cert_request.insert(
+            shd_pos,
+            HandshakeMessagePayload {
+                typ: HandshakeType::CertificateRequest,
+                payload: HandshakePayload::CertificateRequest(
+                    tls_core::msgs::handshake::CertificateRequestPayload {
+                        certtypes: vec![],
+                        sigschemes: vec![SignatureScheme::RSA_PKCS1_SHA256],
+                        canames: vec![],
+                    },
+                ),
+            },
+        );
+        let cke_pos = with_cert_request
+            .iter()
+            .position(|m| matches!(m.payload, HandshakePayload::ClientKeyExchange(_)))
+            .unwrap();
+        with_cert_request.insert(cke_pos, certificate(vec![]));
+        parse(&encode(&with_cert_request)).unwrap();
+
+        // Removing the client Certificate when requested is rejected.
+        let mut missing = base_messages();
+        let shd_pos = missing
+            .iter()
+            .position(|m| matches!(m.payload, HandshakePayload::ServerHelloDone))
+            .unwrap();
+        missing.insert(
+            shd_pos,
+            HandshakeMessagePayload {
+                typ: HandshakeType::CertificateRequest,
+                payload: HandshakePayload::CertificateRequest(
+                    tls_core::msgs::handshake::CertificateRequestPayload {
+                        certtypes: vec![],
+                        sigschemes: vec![SignatureScheme::RSA_PKCS1_SHA256],
+                        canames: vec![],
+                    },
+                ),
+            },
+        );
+        assert!(parse(&encode(&missing)).is_err());
+    }
+
+    #[test]
+    fn tls12_parser_rejects_invalid_handshake_shapes() {
+        assert!(parse(&[]).is_err());
+
+        let mut messages = base_messages();
+        messages.swap(0, 1);
+        assert!(parse(&encode(&messages)).is_err());
+
+        let mut messages = base_messages();
+        messages[1] = server_hello(
+            ProtocolVersion::TLSv1_1,
+            CipherSuite::TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256,
+        );
+        assert!(parse(&encode(&messages)).is_err());
+
+        let mut messages = base_messages();
+        messages[1] = server_hello(
+            ProtocolVersion::TLSv1_2,
+            CipherSuite::TLS_RSA_WITH_AES_128_GCM_SHA256,
+        );
+        assert!(parse(&encode(&messages)).is_err());
+
+        let mut messages = base_messages();
+        messages[2] = certificate(vec![]);
+        assert!(parse(&encode(&messages)).is_err());
+
+        let mut messages = base_messages();
+        messages.remove(3);
+        assert!(parse(&encode(&messages)).is_err());
+
+        let mut messages = base_messages();
+        messages[4] = client_key_exchange(vec![]);
+        assert!(parse(&encode(&messages)).is_err());
+
+        let mut messages = base_messages();
+        messages[5] = client_finished(vec![0xAA; 11]);
+        assert!(parse(&encode(&messages)).is_err());
+
+        let mut messages = base_messages();
+        messages[4] = client_finished(vec![0xAA; 12]);
+        assert!(parse(&encode(&messages)).is_err());
+
+        let mut bytes = encode(&base_messages());
+        bytes.push(0);
+        assert!(parse(&bytes).is_err());
     }
 }

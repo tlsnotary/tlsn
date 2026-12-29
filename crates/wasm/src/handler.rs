@@ -30,7 +30,30 @@ pub fn compute_reveal(sent: &[u8], recv: &[u8], handlers: JsValue) -> Result<JsV
 
     let output = tlsn_sdk_core::compute_reveal(sent, recv, &handlers)
         .map_err(|e| JsError::new(&e.to_string()))?;
+    serialize_output(output)
+}
 
+/// Parses HTTP transcripts and maps handlers to byte ranges, with control over
+/// whether the server identity is revealed.
+#[wasm_bindgen(js_name = compute_reveal_with_server_identity)]
+pub fn compute_reveal_with_server_identity(
+    sent: &[u8],
+    recv: &[u8],
+    handlers: JsValue,
+    server_identity: bool,
+) -> Result<JsValue, JsError> {
+    let handlers: Vec<tlsn_sdk_core::Handler> = serde_wasm_bindgen::from_value(handlers)
+        .map_err(|e| JsError::new(&format!("failed to deserialize handlers: {e}")))?;
+
+    let output =
+        tlsn_sdk_core::compute_reveal_with_server_identity(sent, recv, &handlers, server_identity)
+            .map_err(|e| JsError::new(&e.to_string()))?;
+    serialize_output(output)
+}
+
+fn serialize_output(
+    output: tlsn_sdk_core::handler::ComputeRevealOutput,
+) -> Result<JsValue, JsError> {
     // Use the JSON-compatible serializer so Handler produces plain JS Objects
     // instead of `Map` instances. `JSON.stringify(Map)` returns "{}", so a
     // non-Object handler would silently lose all its fields when the

@@ -1,6 +1,6 @@
 //! Attestation fixtures.
 use tlsn_core::{
-    fixtures::ConnectionFixture,
+    fixtures::{ConnectionFixture, tls12_handshake_transcript_fixture},
     transcript::{Transcript, TranscriptCommitConfigBuilder, TranscriptCommitment},
 };
 
@@ -28,6 +28,7 @@ pub fn request_fixture(
     let provider = CryptoProvider::default();
     let (sent_len, recv_len) = transcript.len();
 
+    let handshake_transcript = tls12_handshake_transcript_fixture(&connection);
     let ConnectionFixture {
         server_name,
         server_cert_data,
@@ -56,6 +57,7 @@ pub fn request_fixture(
     request_builder
         .server_name(server_name)
         .handshake_data(server_cert_data)
+        .handshake_transcript(handshake_transcript)
         .transcript(transcript);
 
     let (request, _) = request_builder.build(&provider).unwrap();
@@ -75,6 +77,11 @@ pub fn attestation_fixture(
         server_cert_data,
         ..
     } = connection;
+
+    let server_finished_transcript_hash = match &request {
+        Request::Tls12(request) => request.server_finished_transcript_hash,
+        Request::Tls13(request) => request.server_finished_transcript_hash,
+    };
 
     let mut provider = CryptoProvider::default();
     match signature_alg {
@@ -96,6 +103,8 @@ pub fn attestation_fixture(
     attestation_builder
         .connection_info(connection_info)
         .cert_binding(server_cert_data.binding)
+        .unwrap()
+        .server_finished_transcript_hash(server_finished_transcript_hash)
         .transcript_commitments(transcript_commitments.to_vec());
 
     attestation_builder.build(&provider).unwrap()
@@ -164,4 +173,50 @@ pub fn custom_provider_fixture() -> CryptoProvider {
     provider.signature = verifier_provider;
 
     provider
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::request::Request;
+    use tlsn_core::{fixtures::ConnectionFixture, transcript::Transcript};
+    use tlsn_data_fixtures::http::{request::GET_WITH_HEADER, response::OK_JSON};
+
+    #[test]
+    fn request_and_attestation_fixtures_are_consistent() {
+        let transcript = Transcript::new(GET_WITH_HEADER, OK_JSON);
+        let connection = ConnectionFixture::tlsnotary(transcript.length());
+        let RequestFixture { request } =
+            request_fixture(transcript, connection.clone(), Vec::new());
+        let Request::Tls12(tls12) = &request else {
+            panic!("expected TLS 1.2 request");
+        };
+        let handshake = tls12_handshake_transcript_fixture(&connection);
+        assert_eq!(
+            tls12.server_finished_transcript_hash,
+            handshake.server_finished_hash()
+        );
+
+        let attestation =
+            attestation_fixture(request.clone(), connection, SignatureAlgId::SECP256K1, &[]);
+        let provider = CryptoProvider::default();
+        request.validate(&attestation, &provider).unwrap();
+    }
+
+    #[test]
+    fn custom_provider_fixture_signs_and_verifies() {
+        let provider = custom_provider_fixture();
+        let msg = b"message";
+        let signer = provider.signer.get(&SignatureAlgId::new(128)).unwrap();
+        let sig = signer.sign(msg).unwrap();
+        let verifier = provider.signature.get(&SignatureAlgId::new(128)).unwrap();
+        verifier
+            .verify(&signer.verifying_key(), msg, &sig.data)
+            .unwrap();
+        assert!(
+            verifier
+                .verify(&signer.verifying_key(), b"other", &sig.data)
+                .is_err()
+        );
+    }
 }

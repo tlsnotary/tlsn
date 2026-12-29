@@ -6,7 +6,7 @@ use futures_plex::DuplexStream;
 use mpz_common::Context;
 use tlsn_core::{
     connection::ServerName,
-    transcript::{TlsTranscript, Transcript},
+    transcript::{Tls12HandshakeTranscript, Tls13HandshakeTranscript, TlsTranscript, Transcript},
 };
 
 use crate::{
@@ -86,9 +86,14 @@ opaque_debug::implement!(Connected<S>);
 /// State after the TLS transcript has been committed.
 pub struct Committed {
     pub(crate) vm: ProverZk,
+    pub(crate) mpc: bool,
     pub(crate) server_name: ServerName,
     pub(crate) keys: TlsKeys,
     pub(crate) tls_transcript: TlsTranscript,
+    pub(crate) tls12_handshake_transcript: Option<Tls12HandshakeTranscript>,
+    pub(crate) tls13_handshake_transcript: Option<Tls13HandshakeTranscript>,
+    pub(crate) tls13_handshake_raw: Option<mpc_tls::Tls13HandshakeRaw>,
+    pub(crate) tls13_handshake_secrets: Option<mpc_tls::HandshakeTrafficSecrets>,
     pub(crate) transcript: Transcript,
 }
 
@@ -108,4 +113,21 @@ mod sealed {
     impl<P> Sealed for super::CommitAccepted<P> {}
     impl<S> Sealed for super::Connected<S> {}
     impl Sealed for super::Committed {}
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn assert_state<T: ProverState>() {}
+
+    #[test]
+    fn prover_states_implement_marker_trait() {
+        assert_state::<Initialized>();
+        assert_state::<CommitAccepted<crate::Mpc>>();
+        assert_state::<CommitAccepted<crate::Proxy>>();
+        assert_state::<Connected<()>>();
+        assert_state::<Committed>();
+        assert!(format!("{:?}", Initialized).contains("Initialized"));
+    }
 }

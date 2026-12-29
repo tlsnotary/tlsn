@@ -13,6 +13,7 @@ import __wbg_init, {
     Prover,
     Verifier,
     compute_reveal,
+    compute_reveal_with_server_identity,
     initialize,
     type ProverConfig,
     type VerifierConfig,
@@ -53,6 +54,12 @@ const prover: Prover = new Prover(proverConfig);
 const verifier: Verifier = new Verifier(verifierConfig);
 const init: Promise<void> = initialize(loggingConfig, 1);
 const revealed = compute_reveal(new Uint8Array(), new Uint8Array(), []);
+const hiddenIdentity = compute_reveal_with_server_identity(
+    new Uint8Array(),
+    new Uint8Array(),
+    [],
+    false,
+);
 const moduleInit: Promise<unknown> = __wbg_init();
 
 // @ts-expect-error unknown key must be rejected by excess-property checking
@@ -69,4 +76,5 @@ void prover;
 void verifier;
 void init;
 void revealed;
+void hiddenIdentity;
 void moduleInit;

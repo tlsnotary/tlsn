@@ -46,9 +46,11 @@ pub use proof::{
 };
 pub use record::{Record, RecordBody};
 pub use tls::{
-    ContentType, Tls13Metadata, Tls13RecordMeta, TlsTranscript, TlsTranscriptBuilder,
+    ContentType, ParsedTls12Handshake, ServerFinishedTranscriptHash, Tls12HandshakeTranscript,
+    Tls13HandshakeTranscript, Tls13Metadata, Tls13RecordMeta, TlsTranscript, TlsTranscriptBuilder,
     TlsTranscriptError, decrypt_record, decrypt_record_inner, finished_key,
-    peek_tls_version_and_sh_hash, seal_record_inner, traffic_keys, verify_data,
+    peek_tls_version_and_sh_hash, seal_record_inner, tls13_flight_commitment, traffic_keys,
+    verify_data,
 };
 #[cfg(any(test, feature = "fixtures"))]
 pub(crate) use tls::{Tls12Transcript, TlsTranscriptBody};
@@ -1228,5 +1230,82 @@ mod tests {
             compressed.materialize_range(Direction::Sent, &(3..6)),
             [0, 0, 0]
         );
+    }
+}
+
+#[cfg(test)]
+mod transcript_type_tests {
+    use super::*;
+    use crate::{
+        connection::{CertBinding, CertBindingV1_3, SignatureScheme13, TlsVersion},
+        fixtures::transcript::transcript_fixture,
+    };
+    use sha2::{Digest, Sha256};
+
+    #[test]
+    fn server_finished_hash_accessors_and_serde() {
+        let bytes = [0x42; 32];
+        let hash = ServerFinishedTranscriptHash::new(bytes);
+        assert_eq!(hash.as_bytes(), &bytes);
+        assert_eq!(hash.as_ref(), &bytes);
+        assert_eq!(hash.into_bytes(), bytes);
+        assert_eq!(ServerFinishedTranscriptHash::from(bytes), hash);
+
+        let encoded = serde_json::to_string(&hash).unwrap();
+        let decoded: ServerFinishedTranscriptHash = serde_json::from_str(&encoded).unwrap();
+        assert_eq!(decoded, hash);
+    }
+
+    #[test]
+    fn tls12_handshake_transcript_accessors_and_hash() {
+        let bytes = b"client hello".to_vec();
+        let transcript = Tls12HandshakeTranscript::new(bytes.clone());
+        assert_eq!(transcript.as_bytes(), bytes);
+        assert_eq!(transcript.as_ref(), bytes.as_slice());
+        assert_eq!(transcript.clone().into_bytes(), bytes);
+        assert_eq!(Tls12HandshakeTranscript::from(bytes.clone()), transcript);
+        assert_eq!(
+            transcript.server_finished_hash().as_bytes(),
+            &<[u8; 32]>::from(Sha256::digest(&bytes))
+        );
+    }
+
+    #[test]
+    fn tls13_handshake_transcript_accessors_and_hash() {
+        let bytes = b"client hello tls13".to_vec();
+        let transcript = Tls13HandshakeTranscript::new(bytes.clone());
+        assert_eq!(transcript.as_bytes(), bytes);
+        assert_eq!(transcript.as_ref(), bytes.as_slice());
+        assert_eq!(transcript.clone().into_bytes(), bytes);
+        assert_eq!(Tls13HandshakeTranscript::from(bytes.clone()), transcript);
+        assert_eq!(
+            transcript.server_finished_hash(),
+            <[u8; 32]>::from(Sha256::digest(&bytes))
+        );
+    }
+
+    #[test]
+    fn server_finished_transcript_hash_is_set_only_for_tls12() {
+        let mut tls12 = transcript_fixture(b"a", b"b");
+        assert!(tls12.server_finished_transcript_hash().is_none());
+        let hash = ServerFinishedTranscriptHash::new([7; 32]);
+        tls12.set_server_finished_transcript_hash(hash);
+        assert_eq!(tls12.server_finished_transcript_hash(), Some(&hash));
+
+        let binding = CertBinding::V1_3(CertBindingV1_3 {
+            cv_transcript_hash: [0; 32],
+            sig_scheme: SignatureScheme13::EcdsaSecp256r1Sha256,
+        });
+        let mut tls13 = TlsTranscript::builder()
+            .time(1)
+            .version(TlsVersion::V1_3)
+            .certificate_binding(binding)
+            .records_sent(vec![])
+            .records_recv(vec![])
+            .build()
+            .unwrap();
+        assert!(tls13.server_finished_transcript_hash().is_none());
+        tls13.set_server_finished_transcript_hash(hash);
+        assert!(tls13.server_finished_transcript_hash().is_none());
     }
 }

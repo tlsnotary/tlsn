@@ -19,7 +19,10 @@ pub use tlsn_core::ProverOutput;
 use crate::{
     Error, Mpc, PROXY_STREAM_PREFIX, ProtocolConfig, Proxy, Result, TlsOutput,
     deps::{ProverDeps, ProverMpcDeps, ProverProxyDeps},
-    msg::{ProveRequestMsg, Response, TlsCommitRequestMsg},
+    msg::{
+        HandshakeTranscriptDisclosure, ProveRequestMsg, Response, ServerIdentityDisclosure,
+        TlsCommitRequestMsg,
+    },
     prover::{
         client::{MpcTlsClient, ProxyTlsClient, TlsClient},
         close::CloseState,
@@ -42,7 +45,7 @@ use tlsn_core::{
         prove::ProveConfig, prover::ProverConfig, tls::TlsClientConfig, tls_commit::TlsCommitConfig,
     },
     connection::{HandshakeData, ServerName, TlsVersion},
-    transcript::{TlsTranscript, Transcript},
+    transcript::{Tls12HandshakeTranscript, Tls13HandshakeTranscript, TlsTranscript, Transcript},
 };
 use tlsn_mux::{Handle, Stream};
 use tracing::{Span, debug, info_span, instrument};
@@ -494,6 +497,10 @@ where
             TlsOutput {
                 keys,
                 tls_transcript,
+                tls12_handshake_transcript,
+                tls13_handshake_transcript,
+                tls13_handshake_raw,
+                tls13_handshake_secrets,
             },
         ) = self
             .state
@@ -528,6 +535,7 @@ where
                 .with_source(e)
         })?;
 
+        let mpc = self.state.tls_client.is_mpc();
         let prover = Prover {
             config: self.config,
             span: self.span,
@@ -536,9 +544,14 @@ where
             closure: self.closure,
             state: state::Committed {
                 vm,
+                mpc,
                 server_name: self.state.server_name,
                 keys,
                 tls_transcript,
+                tls12_handshake_transcript,
+                tls13_handshake_transcript,
+                tls13_handshake_raw,
+                tls13_handshake_secrets,
                 transcript,
             },
         };
@@ -767,13 +780,12 @@ where
 }
 
 /// Validates that the requested server-identity disclosure is supported for
-/// the negotiated TLS version.
-fn validate_server_identity_config(version: TlsVersion, server_identity: bool) -> Result<()> {
-    if version == TlsVersion::V1_3 && !server_identity {
-        return Err(Error::config().with_msg(
-            "TLS 1.3 does not support hiding the server identity; enable server identity \
-             disclosure or use TLS 1.2",
-        ));
+/// the protocol mode.
+fn validate_server_identity_config(server_identity: bool, mpc: bool) -> Result<()> {
+    if !server_identity && !mpc {
+        return Err(
+            Error::config().with_msg("hidden server identity is only supported in MPC mode")
+        );
     }
 
     Ok(())
@@ -783,6 +795,75 @@ impl Prover<state::Committed> {
     /// Returns the TLS transcript.
     pub fn tls_transcript(&self) -> &TlsTranscript {
         &self.state.tls_transcript
+    }
+
+    /// Returns the raw TLS 1.2 handshake transcript covered by the server
+    /// Finished verify data (`ClientHello..client Finished`), if available.
+    pub fn tls12_handshake_transcript(&self) -> Option<&Tls12HandshakeTranscript> {
+        self.state.tls12_handshake_transcript.as_ref()
+    }
+
+    /// Returns the raw TLS 1.3 handshake transcript covered by the server
+    /// Finished transcript hash (`ClientHello..server Finished`), if available.
+    pub fn tls13_handshake_transcript(&self) -> Option<&Tls13HandshakeTranscript> {
+        self.state.tls13_handshake_transcript.as_ref()
+    }
+
+    /// Returns the raw client TLS 1.3 handshake-epoch records, if available.
+    pub fn tls13_handshake_sent(&self) -> Option<&[u8]> {
+        self.state
+            .tls13_handshake_raw
+            .as_ref()
+            .map(mpc_tls::Tls13HandshakeRaw::sent)
+    }
+
+    /// Returns the raw plaintext ServerHello record, if available.
+    pub fn tls13_handshake_server_hello(&self) -> Option<&[u8]> {
+        self.state
+            .tls13_handshake_raw
+            .as_ref()
+            .map(mpc_tls::Tls13HandshakeRaw::server_hello)
+    }
+
+    /// Returns the raw encrypted TLS 1.3 server handshake-epoch records, if
+    /// available.
+    pub fn tls13_handshake_flight(&self) -> Option<&[Vec<u8>]> {
+        self.state
+            .tls13_handshake_raw
+            .as_ref()
+            .map(mpc_tls::Tls13HandshakeRaw::flight)
+    }
+
+    /// Returns the commitment to the raw encrypted TLS 1.3 server handshake
+    /// flight, if available.
+    pub fn tls13_handshake_flight_commitment(&self) -> Option<[u8; 32]> {
+        self.state
+            .tls13_handshake_raw
+            .as_ref()
+            .map(mpc_tls::Tls13HandshakeRaw::flight_commitment)
+    }
+
+    /// Returns the TLS 1.3 handshake traffic secrets, if available.
+    pub fn tls13_handshake_traffic_secrets(&self) -> Option<mpc_tls::HandshakeTrafficSecrets> {
+        self.state.tls13_handshake_secrets
+    }
+
+    /// Returns the TLS 1.3 key-exchange binding derived from the raw
+    /// handshake hello records, if available.
+    pub fn tls13_handshake_key_exchange_binding(
+        &self,
+    ) -> Result<Option<tlsn_core::tls13::Tls13KeyExchangeBinding>> {
+        let Some(raw) = self.state.tls13_handshake_raw.as_ref() else {
+            return Ok(None);
+        };
+        let binding =
+            tlsn_core::tls13::Tls13KeyExchangeBinding::from_raw(raw.sent(), raw.server_hello())
+                .map_err(|e| {
+                    Error::internal()
+                        .with_msg("prover could not derive TLS 1.3 key-exchange binding")
+                        .with_source(e)
+                })?;
+        Ok(Some(binding))
     }
 
     /// Returns the transcript.
@@ -806,28 +887,58 @@ impl Prover<state::Committed> {
             keys,
             server_name,
             tls_transcript,
+            tls12_handshake_transcript,
+            tls13_handshake_secrets: _,
+            tls13_handshake_raw,
             transcript,
+            mpc,
             ..
         } = &mut self.state;
 
-        validate_server_identity_config(tls_transcript.version(), config.server_identity())?;
+        validate_server_identity_config(config.server_identity(), *mpc)?;
 
-        let handshake = config.server_identity().then(|| {
-            (
-                server_name.clone(),
-                HandshakeData {
-                    certs: tls_transcript
-                        .server_cert_chain()
-                        .expect("server cert chain is present")
-                        .to_vec(),
-                    sig: tls_transcript
-                        .server_signature()
-                        .expect("server signature is present")
-                        .clone(),
-                    binding: tls_transcript.certificate_binding().clone(),
-                },
-            )
-        });
+        let identity = if config.server_identity() {
+            let handshake = HandshakeData {
+                certs: tls_transcript
+                    .server_cert_chain()
+                    .expect("server cert chain is present")
+                    .to_vec(),
+                sig: tls_transcript
+                    .server_signature()
+                    .expect("server signature is present")
+                    .clone(),
+                binding: tls_transcript.certificate_binding().clone(),
+            };
+            let handshake_transcript = match tls_transcript.version() {
+                TlsVersion::V1_2 => {
+                    if handshake.is_multi_tenant_certificate().map_err(|e| {
+                        Error::internal()
+                            .with_msg("failed to inspect server certificate")
+                            .with_source(e)
+                    })? {
+                        tls12_handshake_transcript
+                            .clone()
+                            .map(HandshakeTranscriptDisclosure::Tls12)
+                    } else {
+                        None
+                    }
+                }
+                // TLS 1.3 verifiers defer handshake verification to the server
+                // identity disclosure, so always attach the raw handshake
+                // prefix, ServerHello and encrypted server flight.
+                TlsVersion::V1_3 => tls13_handshake_raw
+                    .as_ref()
+                    .map(|raw| HandshakeTranscriptDisclosure::Tls13(raw.clone())),
+            };
+
+            Some(ServerIdentityDisclosure {
+                name: server_name.clone(),
+                handshake,
+                handshake_transcript,
+            })
+        } else {
+            None
+        };
 
         let partial_transcript = config
             .reveal()
@@ -835,7 +946,7 @@ impl Prover<state::Committed> {
 
         let msg = ProveRequestMsg {
             request: config.to_request(),
-            handshake,
+            identity,
             transcript: partial_transcript,
         };
 

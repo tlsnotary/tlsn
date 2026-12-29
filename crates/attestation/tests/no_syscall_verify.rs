@@ -17,6 +17,6 @@ fn test_verify_presentation_without_syscalls() {
     let provider = CryptoProvider::default();
     let output = presentation.verify(&provider).unwrap();
 
-    assert!(output.server_name.is_some());
+    assert!(!output.server_name.to_string().is_empty());
     assert!(output.transcript.is_some());
 }

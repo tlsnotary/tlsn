@@ -6,6 +6,7 @@
 
 use super::mpc_core::MpcCore;
 use super::{HandshakeData13, MpcTlsLeader, Pending, State};
+use crate::tls13::Tls13HandshakeRaw;
 use crate::{
     MpcTlsError,
     config::{curve_from_named_group, named_group_from_curve},
@@ -32,9 +33,18 @@ use tls_core::{
 };
 use tlsn_core::{
     connection::{CertBinding, CertBindingV1_3, SignatureScheme13, TlsVersion},
-    transcript::TlsTranscript,
+    transcript::{Tls13HandshakeTranscript, TlsTranscript},
 };
 use tracing::{debug, instrument};
+
+type Tls13CloseOutput = (
+    Context,
+    crate::record_layer::RecordLayer,
+    TlsTranscript,
+    Option<Tls13HandshakeTranscript>,
+    Tls13HandshakeRaw,
+    HandshakeTrafficSecrets,
+);
 
 /// TLS 1.3 leader state.
 pub(super) struct Tls13Session {
@@ -47,9 +57,9 @@ pub(super) struct Tls13Session {
     pub(super) output: ScheduleOutput13,
     /// Handshake traffic secrets, set once the flight is committed.
     pub(super) secrets: Option<HandshakeTrafficSecrets>,
-    /// Raw encrypted server handshake-epoch records after ServerHello. Sent
-    /// with the client prefix and ServerHello in `Tls13Close` so the verifier
-    /// can replay the full handshake.
+    /// Raw encrypted server handshake-epoch records after ServerHello. Kept
+    /// by the leader for local transcript construction and returned to the
+    /// prover for the deferred server identity disclosure.
     pub(super) flight: Vec<Vec<u8>>,
     /// Whether the buffered server handshake flight has been committed and
     /// decrypted.
@@ -215,14 +225,12 @@ impl MpcTlsLeader {
         Ok(())
     }
 
-    /// Stores the raw handshake records the verifier needs to replay the
-    /// TLS 1.3 handshake at finalization.
+    /// Stores the raw handshake records returned in `Tls13Close`.
     ///
     /// `sent` is the client handshake prefix and `server_hello` is the
     /// plaintext ServerHello record. The encrypted server handshake flight is
-    /// already buffered in the session's `flight` field and is sent alongside
-    /// these fields in `Tls13Close`, so the verifier replays the full
-    /// handshake.
+    /// buffered separately in the session's `flight` field and handed to the
+    /// prover for the deferred server identity disclosure.
     pub(crate) fn set_tls13_handshake_raw(&mut self, sent: Vec<u8>, server_hello: Vec<u8>) {
         if let State::Active13(session) = &mut self.state {
             session.sent_raw = sent;
@@ -503,9 +511,7 @@ impl Tls13Session {
 
     /// Closes the connection and builds the TLS 1.3 transcript.
     #[instrument(name = "close_connection_tls13", level = "debug", skip_all, err)]
-    pub(super) async fn close(
-        self,
-    ) -> Result<(Context, crate::record_layer::RecordLayer, TlsTranscript), MpcTlsError> {
+    pub(super) async fn close(self) -> Result<Tls13CloseOutput, MpcTlsError> {
         let Tls13Session {
             core:
                 MpcCore {
@@ -546,7 +552,9 @@ impl Tls13Session {
         // Supplying the raw handshake bytes and secrets lets the builder
         // decrypt the flight and extract the server cert chain/signature,
         // while the supplied app records take precedence for the app epoch.
-        let transcript = TlsTranscript::builder()
+        // The leader keeps the raw encrypted flight in its TlsOutput so the
+        // prover can disclose it later with the server identity proof.
+        let (transcript, tls13_handshake_transcript) = TlsTranscript::builder()
             .time(time)
             .version(TlsVersion::V1_3)
             .certificate_binding(CertBinding::V1_3(binding))
@@ -555,24 +563,81 @@ impl Tls13Session {
             .tls_recv(&recv_raw)
             .records_sent(sent_records)
             .records_recv(recv_records)
-            .build()
+            .build_with_handshake_transcript()
             .map_err(MpcTlsError::other)?;
 
         let metadata = transcript
             .tls13_record_metadata()
             .map_err(MpcTlsError::other)?;
 
-        ctx.io_mut()
-            .send(Message::Tls13Close {
-                sent: sent_raw,
-                server_hello: server_hello_raw,
-                flight,
-                client_hs_traffic_secret: secrets.client,
-                server_hs_traffic_secret: secrets.server,
-                metadata,
-            })
-            .await?;
+        ctx.io_mut().send(Message::Tls13Close { metadata }).await?;
 
-        Ok((ctx, record_layer, transcript))
+        Ok((
+            ctx,
+            record_layer,
+            transcript,
+            tls13_handshake_transcript,
+            Tls13HandshakeRaw::new(sent_raw, server_hello_raw, flight),
+            secrets,
+        ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Config;
+    use mpz_common::context::test_st_context;
+    use mpz_core::Block;
+    use mpz_ideal_vm::IdealVm;
+    use mpz_ot::ideal::rcot::ideal_rcot;
+    use mpz_ot::rcot::shared::{SharedRCOTReceiver, SharedRCOTSender};
+    use rand::SeedableRng;
+    use rand::rngs::StdRng;
+    use std::sync::Arc;
+    use tls_core::msgs::handshake::Random;
+    use tokio::sync::Mutex;
+
+    fn make_leader() -> MpcTlsLeader {
+        let config = Config::builder()
+            .max_sent(0)
+            .max_recv_online(0)
+            .max_recv(0)
+            .tls_version(TlsVersion::V1_3)
+            .build()
+            .unwrap();
+        let (ctx, _) = test_st_context(1024);
+        let mut rng = StdRng::seed_from_u64(10);
+        let (send, recv) = ideal_rcot(Block::random(&mut rng), Block::random(&mut rng));
+        let vm: crate::Vm = Arc::new(Mutex::new(IdealVm::new()));
+        MpcTlsLeader::new(
+            config,
+            ctx,
+            vm,
+            SharedRCOTSender::new(send),
+            SharedRCOTReceiver::new(recv),
+        )
+    }
+
+    #[tokio::test]
+    async fn tls13_prepare_handshake_keys_requires_ready_state() {
+        let mut leader = make_leader();
+        leader.set_tls13_handshake_raw(vec![1], vec![2]);
+        leader.set_tls13_cert_binding([3; 32], SignatureScheme13::RsaPssRsaeSha256);
+        assert!(leader.finish().is_none());
+
+        let hs = HandshakeData13 {
+            server_random: Random([0; 32]),
+            server_key: PublicKey::new(tls_core::msgs::enums::NamedGroup::secp256r1, &[0x04; 65]),
+        };
+        let err = leader
+            .prepare_handshake_keys(hs, [0; 32])
+            .await
+            .unwrap_err();
+        assert!(
+            err.to_string()
+                .contains("must be in ready state to prepare handshake keys")
+        );
+        assert!(leader.finish().is_none());
     }
 }

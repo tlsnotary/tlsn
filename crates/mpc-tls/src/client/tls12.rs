@@ -755,6 +755,11 @@ impl State for ExpectFinished {
                 }
             };
 
+        // Retain the exact transcript covered by the server Finished verify
+        // data (`ClientHello..client Finished`) before hashing the server
+        // Finished itself.
+        cx.tls12_sf_transcript = Some(st.transcript.take_transcript());
+
         // Hash this message too.
         st.transcript.add_message(&m);
 
@@ -787,5 +792,55 @@ impl State for ExpectTraffic {
             }
         }
         Ok(self)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tls_core::msgs::handshake::HandshakeMessagePayload;
+
+    #[test]
+    fn finished_transcript_capture_matches_hashed_prefix() {
+        // Mirrors ExpectFinished: the canonical handshake transcript is
+        // captured before the server Finished itself is hashed.
+        let msg = Message {
+            version: ProtocolVersion::TLSv1_2,
+            payload: MessagePayload::Handshake(HandshakeMessagePayload {
+                typ: HandshakeType::ServerHelloDone,
+                payload: tls_core::msgs::handshake::HandshakePayload::ServerHelloDone,
+            }),
+        };
+        let mut buffer = crate::client::hash_hs::HandshakeHashBuffer::new();
+        buffer.add_message(&msg);
+        let mut hash = buffer.start_hash(&tls_core::suites::HashAlgorithm::SHA256);
+        hash.add_message(&msg);
+        let hash_before = hash.get_current_hash();
+        let transcript = hash.take_transcript();
+        assert_eq!(transcript.len(), 8);
+        assert!(hash.take_transcript().is_empty());
+
+        // The captured transcript hashes to the same prefix hash.
+        let digest = ring::digest::digest(&ring::digest::SHA256, &transcript);
+        assert_eq!(digest.as_ref(), hash_before.as_ref());
+    }
+
+    #[test]
+    fn unexpected_messages_are_rejected() {
+        let payload = MessagePayload::Handshake(HandshakeMessagePayload {
+            typ: HandshakeType::ServerHelloDone,
+            payload: tls_core::msgs::handshake::HandshakePayload::ServerHelloDone,
+        });
+        let err = inappropriate_handshake_message(
+            &payload,
+            &[ContentType::Handshake],
+            &[HandshakeType::ServerHello],
+        );
+        assert!(matches!(err, Error::InappropriateHandshakeMessage { .. }));
+        let err = inappropriate_message(
+            &MessagePayload::ApplicationData(Payload::new(vec![])),
+            &[ContentType::ApplicationData],
+        );
+        assert!(matches!(err, Error::InappropriateMessage { .. }));
     }
 }

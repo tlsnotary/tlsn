@@ -5,7 +5,9 @@ use sha2::{Digest, Sha256};
 use tls_core::msgs::{
     codec::Reader,
     enums::{ContentType as TlsContentType, HandshakeType, ProtocolVersion},
-    handshake::{ConvertServerNameList, HandshakeMessagePayload, HandshakePayload},
+    handshake::{
+        ClientHelloPayload, ConvertServerNameList, HandshakeMessagePayload, HandshakePayload,
+    },
     message::OpaqueMessage,
 };
 
@@ -168,6 +170,13 @@ pub(super) fn extract_client_sni(
             "first relayed handshake message is not a ClientHello",
         ));
     };
+    extract_client_sni_from_client_hello(&ch)
+}
+
+/// Extracts the SNI hostname from a parsed ClientHello.
+pub(super) fn extract_client_sni_from_client_hello(
+    ch: &ClientHelloPayload,
+) -> Result<Option<ServerName>, TlsTranscriptError> {
     let Some(sni) = ch.get_sni_extension() else {
         // No SNI extension: an IP-literal connection sends none, so there is
         // nothing to bind. A present-but-malformed extension is rejected below.
@@ -232,6 +241,35 @@ mod tests {
             extract_client_sni(Some(&records)).unwrap(),
             Some(ServerName::Dns("server".try_into().unwrap())),
         );
+    }
+
+    #[test]
+    fn extract_client_sni_from_parsed_client_hello() {
+        use super::super::super::tls13_crypto::rfc8448;
+        use tls_core::msgs::{
+            enums::{CipherSuite, Compression, ProtocolVersion},
+            handshake::{ClientHelloPayload, Random, SessionID},
+        };
+
+        let bytes = rfc8448::hex(rfc8448::CLIENT_HELLO_MSG);
+        let parsed = parse_single_handshake(&bytes, "ClientHello").unwrap();
+        let HandshakePayload::ClientHello(hello) = parsed.payload else {
+            panic!("expected ClientHello");
+        };
+        assert_eq!(
+            extract_client_sni_from_client_hello(&hello).unwrap(),
+            Some(ServerName::Dns("server".try_into().unwrap()))
+        );
+
+        let no_sni = ClientHelloPayload {
+            client_version: ProtocolVersion::TLSv1_2,
+            random: Random([0; 32]),
+            session_id: SessionID::empty(),
+            cipher_suites: vec![CipherSuite::TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256],
+            compression_methods: vec![Compression::Null],
+            extensions: vec![],
+        };
+        assert_eq!(extract_client_sni_from_client_hello(&no_sni).unwrap(), None);
     }
 
     #[test]

@@ -1,5 +1,5 @@
 use crate::{
-    MpcTlsLeader,
+    FinishedConnection, MpcTlsLeader,
     client::{error::Error, vecbuf::ChunkVecBuffer},
 };
 use async_trait::async_trait;
@@ -160,6 +160,10 @@ impl ClientConnection {
             self.common_state
                 .backend
                 .set_tls13_handshake_raw(sent, server_hello);
+        } else if let Some(transcript) = self.common_state.tls12_sf_transcript.take() {
+            self.common_state
+                .backend
+                .set_tls12_sf_transcript(transcript);
         }
 
         self.common_state.backend.close_connection().await?;
@@ -411,6 +415,10 @@ pub struct CommonState {
     tls13_sent_handshake_len: Option<usize>,
     /// Raw plaintext ServerHello record (TLS 1.3).
     tls13_server_hello_raw: Vec<u8>,
+    /// Canonical TLS 1.2 handshake transcript hashed for the server Finished
+    /// message (`ClientHello..client Finished`), captured during the
+    /// handshake and moved into the leader before close.
+    pub(crate) tls12_sf_transcript: Option<Vec<u8>>,
 }
 
 impl CommonState {
@@ -441,6 +449,7 @@ impl CommonState {
             tls13_sent_raw: Vec::new(),
             tls13_sent_handshake_len: None,
             tls13_server_hello_raw: Vec::new(),
+            tls12_sf_transcript: None,
         })
     }
 
@@ -788,9 +797,7 @@ impl CommonState {
     /// Returns the context and transcript after the connection is closed.
     ///
     /// Returns `None` if the connection is not closed yet.
-    pub fn finish(
-        &mut self,
-    ) -> Option<(mpz_common::Context, tlsn_core::transcript::TlsTranscript)> {
+    pub fn finish(&mut self) -> Option<FinishedConnection> {
         self.backend.finish()
     }
 
@@ -817,3 +824,64 @@ pub(crate) trait State: Send + Sync {
 }
 
 const DEFAULT_BUFFER_LIMIT: usize = 64 * 1024;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ccs_validation_accepts_only_canonical_change_cipher_spec() {
+        let valid = OpaqueMessage {
+            typ: ContentType::ChangeCipherSpec,
+            version: ProtocolVersion::TLSv1_2,
+            payload: Payload::new(vec![0x01]),
+        };
+        assert!(is_valid_ccs(&valid));
+
+        let wrong_type = OpaqueMessage {
+            typ: ContentType::Handshake,
+            version: ProtocolVersion::TLSv1_2,
+            payload: Payload::new(vec![0x01]),
+        };
+        assert!(!is_valid_ccs(&wrong_type));
+
+        let wrong_payload = OpaqueMessage {
+            typ: ContentType::ChangeCipherSpec,
+            version: ProtocolVersion::TLSv1_2,
+            payload: Payload::new(vec![0x02]),
+        };
+        assert!(!is_valid_ccs(&wrong_payload));
+
+        let extra_payload = OpaqueMessage {
+            typ: ContentType::ChangeCipherSpec,
+            version: ProtocolVersion::TLSv1_2,
+            payload: Payload::new(vec![0x01, 0x00]),
+        };
+        assert!(!is_valid_ccs(&extra_payload));
+
+        let empty_payload = OpaqueMessage {
+            typ: ContentType::ChangeCipherSpec,
+            version: ProtocolVersion::TLSv1_2,
+            payload: Payload::new(vec![]),
+        };
+        assert!(!is_valid_ccs(&empty_payload));
+        assert_eq!(TLS13_MAX_DROPPED_CCS, 2);
+    }
+
+    #[test]
+    fn connection_randoms_copies_client_and_server() {
+        let randoms = ConnectionRandoms::new(Random([1; 32]), Random([2; 32]));
+        assert_eq!(randoms.client, [1; 32]);
+        assert_eq!(randoms.server, [2; 32]);
+    }
+
+    #[test]
+    fn io_state_exposes_byte_counts() {
+        let state = IoState {
+            tls_bytes_to_write: 7,
+            plaintext_bytes_to_read: 9,
+        };
+        assert_eq!(state.tls_bytes_to_write(), 7);
+        assert_eq!(state.plaintext_bytes_to_read(), 9);
+    }
+}
