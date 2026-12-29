@@ -394,6 +394,8 @@ impl SdkProver {
 
         if reveal.server_identity {
             builder.server_identity();
+        } else {
+            builder.hide_server_identity();
         }
 
         // Build transcript commit config for hash-commitment ranges.
@@ -615,5 +617,58 @@ mod tests {
         let err = SdkProver::new(config).err().expect("should fail");
         assert_eq!(err.kind(), ErrorKind::Config);
         assert!(err.to_string().contains("max_recv_data"));
+    }
+
+    #[tokio::test]
+    async fn fresh_prover_rejects_out_of_order_operations() {
+        let config = valid_config();
+        let mut prover = SdkProver::new(config).unwrap();
+        assert!(!prover.is_complete());
+        assert_eq!(prover.mode(), crate::config::ProverMode::Mpc);
+
+        let err = prover.transcript().unwrap_err();
+        assert!(err.to_string().contains("committed state"));
+        let err = prover
+            .reveal(crate::types::Reveal::new(), None)
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("committed state"));
+        let err = match prover.finish().await {
+            Err(err) => err,
+            Ok(_) => panic!("finish should fail before reveal"),
+        };
+        assert!(err.to_string().contains("not complete"));
+        let err = prover
+            .send_request_proxy(HttpRequest::get("http://example.com"))
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("commit accepted proxy state"));
+    }
+
+    #[test]
+    fn build_reveal_output_rejects_mismatched_and_unsupported_outputs() {
+        let output = ProverOutput {
+            transcript_commitments: vec![TranscriptCommitment::Hash(
+                tlsn_core::transcript::hash::PlaintextHash {
+                    direction: Direction::Sent,
+                    idx: rangeset::set::RangeSet::from(0..1),
+                    hash: tlsn_core::hash::TypedHash {
+                        alg: tlsn_core::hash::HashAlgId::BLAKE3,
+                        value: tlsn_core::hash::Hash::default(),
+                    },
+                },
+            )],
+            transcript_secrets: vec![],
+        };
+        let err = build_reveal_output(output).unwrap_err();
+        assert!(err.to_string().contains("prover output mismatch"));
+
+        let empty = build_reveal_output(ProverOutput {
+            transcript_commitments: vec![],
+            transcript_secrets: vec![],
+        })
+        .unwrap();
+        assert!(empty.sent.is_empty());
+        assert!(empty.recv.is_empty());
     }
 }

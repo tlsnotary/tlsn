@@ -157,11 +157,12 @@ pub async fn run_verifier(
         }
     };
 
-    // Read the negotiated version and binding before consuming committed state.
-    let version = verifier.tls_transcript().version();
-    let cert_binding = verifier.tls_transcript().certificate_binding().clone();
-
     let (output, verifier) = verifier.verify().await.unwrap().accept().await.unwrap();
+    let transcript = verifier
+        .tls_transcript()
+        .expect("transcript should be complete after accept");
+    let version = transcript.version();
+    let cert_binding = transcript.certificate_binding().clone();
     verifier.close().await.unwrap();
 
     VerifierObservation {

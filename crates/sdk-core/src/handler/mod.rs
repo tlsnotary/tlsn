@@ -69,6 +69,17 @@ pub fn compute_reveal(
     recv: &[u8],
     handlers: &[Handler],
 ) -> Result<ComputeRevealOutput> {
+    compute_reveal_with_server_identity(sent, recv, handlers, true)
+}
+
+/// Like [`compute_reveal`], with control over whether the server identity is
+/// revealed to the verifier.
+pub fn compute_reveal_with_server_identity(
+    sent: &[u8],
+    recv: &[u8],
+    handlers: &[Handler],
+    server_identity: bool,
+) -> Result<ComputeRevealOutput> {
     let request = spansy::http::parse_request(sent)
         .map_err(|e| SdkError::handler(format!("failed to parse HTTP request: {e}")))?;
     let response = spansy::http::parse_response(recv)
@@ -137,7 +148,7 @@ pub fn compute_reveal(
         reveal: Reveal {
             sent: reveal_sent,
             recv: reveal_recv,
-            server_identity: true,
+            server_identity,
         },
         commit,
         sent_ranges_with_handlers: sent_with_handlers,

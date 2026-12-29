@@ -23,6 +23,8 @@ pub mod connection;
 pub mod fixtures;
 pub mod hash;
 pub mod merkle;
+pub mod tls12;
+pub mod tls13;
 pub mod transcript;
 pub mod webpki;
 pub use rangeset;
@@ -59,3 +61,31 @@ pub struct VerifierOutput {
 }
 
 opaque_debug::implement!(VerifierOutput);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn prover_and_verifier_outputs_roundtrip_bcs() {
+        let prover = ProverOutput {
+            transcript_commitments: vec![],
+            transcript_secrets: vec![],
+        };
+        let encoded = serde_json::to_vec(&prover).unwrap();
+        let _: ProverOutput = serde_json::from_slice(&encoded).unwrap();
+
+        let verifier = VerifierOutput {
+            server_name: Some(ServerName::Dns("example.com".try_into().unwrap())),
+            transcript: None,
+            transcript_commitments: vec![],
+        };
+        let encoded = serde_json::to_vec(&verifier).unwrap();
+        let decoded: VerifierOutput = serde_json::from_slice(&encoded).unwrap();
+        assert_eq!(
+            decoded.server_name,
+            Some(ServerName::Dns("example.com".try_into().unwrap()))
+        );
+        assert!(decoded.transcript.is_none());
+    }
+}

@@ -129,6 +129,10 @@ pub(crate) enum Role {
 pub(crate) struct TlsOutput {
     pub(crate) keys: TlsKeys,
     pub(crate) tls_transcript: TlsTranscript,
+    pub(crate) tls12_handshake_transcript: Option<tlsn_core::transcript::Tls12HandshakeTranscript>,
+    pub(crate) tls13_handshake_transcript: Option<tlsn_core::transcript::Tls13HandshakeTranscript>,
+    pub(crate) tls13_handshake_raw: Option<mpc_tls::Tls13HandshakeRaw>,
+    pub(crate) tls13_handshake_secrets: Option<mpc_tls::HandshakeTrafficSecrets>,
 }
 
 /// Protocol variant.
@@ -158,4 +162,19 @@ mod sealed {
 
     impl Sealed for super::MpcTlsConfig {}
     impl Sealed for super::ProxyTlsConfig {}
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn role_and_constants_are_stable() {
+        assert_eq!(PROXY_STREAM_PREFIX, b"proxy_stream");
+        assert_eq!(Role::Prover, Role::Prover);
+        assert_ne!(Role::Prover, Role::Verifier);
+        assert_eq!(format!("{:?}", Role::Verifier), "Verifier");
+        assert_eq!(VERSION.major, 0);
+        assert!(!VERSION.to_string().is_empty());
+    }
 }

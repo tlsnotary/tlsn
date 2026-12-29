@@ -73,7 +73,6 @@ async fn verify_presentation(example_type: &ExampleType) -> Result<(), Box<dyn s
 
     // The time at which the connection was started.
     let time = chrono::DateTime::UNIX_EPOCH + Duration::from_secs(connection_info.time);
-    let server_name = server_name.unwrap();
     let partial_transcript = transcript.unwrap();
     let sent_bytes = partial_transcript
         .sent_unsafe(partial_transcript.len_sent())

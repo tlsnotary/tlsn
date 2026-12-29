@@ -1,6 +1,7 @@
 //! Verifier.
 
 pub mod state;
+mod transcript;
 mod verify;
 
 pub use tlsn_core::{VerifierOutput, webpki::ServerCertVerifier};
@@ -34,6 +35,9 @@ use tlsn_core::{
 };
 use tlsn_mux::Handle;
 use tracing::{Span, debug, info, info_span, instrument, warn};
+
+pub use self::transcript::Tls13DeferredEvidence;
+use self::transcript::VerifierTranscript;
 
 /// Information about the TLS session.
 #[derive(Debug)]
@@ -248,11 +252,12 @@ impl Verifier<state::CommitAccepted<Mpc>> {
         };
 
         info!("starting MPC-TLS");
-        let (mut ctx, tls_transcript) = mpc_tls.run().await.map_err(|e| {
+        let (mut ctx, transcript) = mpc_tls.run().await.map_err(|e| {
             Error::internal()
                 .with_msg("mpc-tls execution failed")
                 .with_source(e)
         })?;
+        let tls_transcript = VerifierTranscript::from_mpc(transcript);
 
         info!("finished MPC-TLS");
 
@@ -300,8 +305,8 @@ impl Verifier<state::CommitAccepted<Mpc>> {
         })?;
 
         // Verify the tags.
-        // After the verification, the entire TLS trancript becomes
-        // authenticated from the verifier's perspective.
+        // After the verification, the committed records become authenticated
+        // from the verifier's perspective.
         tag_proof.verify().map_err(|e| {
             Error::internal()
                 .with_msg("tag verification failed")
@@ -527,6 +532,23 @@ impl Verifier<state::CommitAccepted<Proxy>> {
             .finalize(&sent_buf, &recv_buf, conn_time, &finished_msg)
             .await?;
 
+        let tls13_evidence = if output.tls_transcript.version() == TlsVersion::V1_3 {
+            let raw = output.tls13_handshake_raw.as_ref().ok_or_else(|| {
+                Error::internal()
+                    .with_msg("proxy verifier did not reconstruct TLS 1.3 handshake evidence")
+            })?;
+            let secrets = output.tls13_handshake_secrets.ok_or_else(|| {
+                Error::internal()
+                    .with_msg("proxy verifier did not retain TLS 1.3 handshake secrets")
+            })?;
+            Some(Tls13DeferredEvidence::from_proxy(
+                &output.tls_transcript,
+                raw,
+                secrets,
+            )?)
+        } else {
+            None
+        };
         let keys = output.keys;
         let tls_transcript = output.tls_transcript;
 
@@ -552,8 +574,8 @@ impl Verifier<state::CommitAccepted<Proxy>> {
         })?;
 
         // Verify the tags.
-        // After the verification, the entire TLS trancript becomes
-        // authenticated from the verifier's perspective.
+        // After the verification, the committed records become authenticated
+        // from the verifier's perspective.
         tag_proof.verify().map_err(|e| {
             Error::internal()
                 .with_msg("tag verification failed")
@@ -581,16 +603,54 @@ impl Verifier<state::CommitAccepted<Proxy>> {
             state: state::Committed {
                 vm,
                 keys,
-                tls_transcript,
+                tls_transcript: VerifierTranscript::from_proxy_with_tls13_evidence(
+                    tls_transcript,
+                    tls13_evidence,
+                ),
             },
         })
     }
 }
 
 impl Verifier<state::Committed> {
-    /// Returns the TLS transcript.
-    pub fn tls_transcript(&self) -> &TlsTranscript {
-        &self.state.tls_transcript
+    /// Returns the complete TLS transcript once available.
+    ///
+    /// This is `None` in every mode while awaiting server identity handling,
+    /// including after `run()` and after `reject()`. It becomes `Some` once
+    /// `accept()` verifies the server identity and a complete transcript has
+    /// been built. For hidden-identity MPC TLS 1.3 it remains `None` even after
+    /// `accept()`, because the deferred handshake flight is never opened; use
+    /// [`tls13_deferred_evidence`](Self::tls13_deferred_evidence) for the
+    /// attestation anchors in that case.
+    pub fn tls_transcript(&self) -> Option<&TlsTranscript> {
+        self.state.tls_transcript.transcript()
+    }
+
+    /// Returns the negotiated TLS version.
+    pub fn tls_version(&self) -> TlsVersion {
+        self.state.tls_transcript.version()
+    }
+
+    /// Returns the connection start time.
+    pub fn connection_time(&self) -> u64 {
+        self.state.tls_transcript.time()
+    }
+
+    /// Returns the transcript length from the committed records.
+    pub fn transcript_length(&self) -> tlsn_core::connection::TranscriptLength {
+        self.state.tls_transcript.transcript_length()
+    }
+
+    /// Returns the TLS 1.3 handshake anchors used to build an attestation, if
+    /// this is a TLS 1.3 session (proxy mode or MPC).
+    pub fn tls13_evidence(&self) -> Option<Tls13DeferredEvidence> {
+        self.state.tls_transcript.tls13_evidence()
+    }
+
+    /// Returns the deferred TLS 1.3 handshake anchors, if the session used
+    /// hidden server identity in MPC mode.
+    pub fn tls13_deferred_evidence(&self) -> Option<Tls13DeferredEvidence> {
+        self.state.tls_transcript.deferred_tls13_evidence()
     }
 
     /// Begins verification of statements from the prover.
@@ -608,7 +668,7 @@ impl Verifier<state::Committed> {
 
         let ProveRequestMsg {
             request,
-            handshake,
+            identity,
             transcript,
         } = ctx.io_mut().expect_next().await.map_err(|e| {
             Error::io()
@@ -627,7 +687,7 @@ impl Verifier<state::Committed> {
                 keys,
                 tls_transcript,
                 request,
-                handshake,
+                identity,
                 transcript,
             },
         })
@@ -657,14 +717,14 @@ impl Verifier<state::Verify> {
             keys,
             tls_transcript,
             request,
-            handshake,
+            identity,
             transcript,
         } = self.state;
 
         if let Some(msg) = prove_request_rejection(
-            tls_transcript.version(),
             request.server_identity(),
-            handshake.is_some(),
+            identity.is_some(),
+            tls_transcript.supports_hidden_server_identity(),
         ) {
             ctx.io_mut()
                 .send(Response::err(Some(msg)))
@@ -689,15 +749,18 @@ impl Verifier<state::Verify> {
                 .with_source(e)
         })?;
 
+        let hidden_identity_supported = tls_transcript.supports_hidden_server_identity();
+        let (verified_transcript, server_name) =
+            tls_transcript.verify_server_identity(identity, &cert_verifier)?;
+
         let output = verify::verify(
             &mut ctx,
             &mut vm,
             &keys,
-            &cert_verifier,
-            &tls_transcript,
+            verified_transcript.records(),
             request,
-            handshake,
             transcript,
+            server_name,
         )
         .await?;
 
@@ -712,7 +775,10 @@ impl Verifier<state::Verify> {
                 state: state::Committed {
                     vm,
                     keys,
-                    tls_transcript,
+                    tls_transcript: VerifierTranscript::from_verified(
+                        verified_transcript,
+                        hidden_identity_supported,
+                    ),
                 },
             },
         ))
@@ -753,15 +819,14 @@ impl Verifier<state::Verify> {
 }
 
 /// Returns a rejection reason if the prove request's server-identity policy is
-/// invalid for the negotiated TLS version or inconsistent with its handshake
-/// data.
+/// invalid for the protocol mode or inconsistent with its handshake data.
 fn prove_request_rejection(
-    version: TlsVersion,
     server_identity: bool,
     handshake_present: bool,
+    hidden_identity_supported: bool,
 ) -> Option<&'static str> {
-    if version == TlsVersion::V1_3 && !server_identity {
-        return Some("TLS 1.3 does not support hiding the server identity");
+    if !server_identity && !hidden_identity_supported {
+        return Some("hidden server identity is only supported in MPC mode");
     }
     if server_identity != handshake_present {
         return Some("prove request server_identity does not match handshake data");
@@ -786,25 +851,21 @@ fn log_proxy_close_error(peer: &str, err: &std::io::Error) {
 #[cfg(test)]
 mod tests {
     use super::prove_request_rejection;
-    use tlsn_core::connection::TlsVersion;
 
     #[test]
-    fn tls12_allows_hidden_or_revealed_identity() {
-        assert!(prove_request_rejection(TlsVersion::V1_2, false, false).is_none());
-        assert!(prove_request_rejection(TlsVersion::V1_2, true, true).is_none());
-    }
-
-    #[test]
-    fn tls13_requires_server_identity_disclosure() {
-        let err = prove_request_rejection(TlsVersion::V1_3, false, false).unwrap();
-        assert!(err.contains("does not support hiding"));
-        assert!(prove_request_rejection(TlsVersion::V1_3, true, true).is_none());
+    fn hidden_identity_requires_mpc() {
+        assert!(prove_request_rejection(false, false, true).is_none());
+        let err = prove_request_rejection(false, false, false).unwrap();
+        assert!(err.contains("MPC"));
+        assert!(prove_request_rejection(true, true, true).is_none());
+        assert!(prove_request_rejection(true, true, false).is_none());
     }
 
     #[test]
     fn request_identity_flag_must_match_handshake_data() {
-        assert!(prove_request_rejection(TlsVersion::V1_2, true, false).is_some());
-        assert!(prove_request_rejection(TlsVersion::V1_2, false, true).is_some());
-        assert!(prove_request_rejection(TlsVersion::V1_3, true, false).is_some());
+        assert!(prove_request_rejection(true, false, true).is_some());
+        assert!(prove_request_rejection(false, true, true).is_some());
+        assert!(prove_request_rejection(true, false, false).is_some());
+        assert!(prove_request_rejection(false, true, false).is_some());
     }
 }

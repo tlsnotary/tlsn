@@ -48,6 +48,56 @@ pub(crate) use impl_domain_separator;
 
 impl_domain_separator!(tlsn_core::connection::ConnectionInfo);
 impl_domain_separator!(tlsn_core::connection::CertBinding);
+impl_domain_separator!(tlsn_core::connection::CertBindingV1_2);
+impl_domain_separator!(tlsn_core::connection::CertBindingV1_3);
 impl_domain_separator!(tlsn_core::transcript::TranscriptCommitment);
 impl_domain_separator!(tlsn_core::transcript::TranscriptSecret);
 impl_domain_separator!(tlsn_core::transcript::hash::PlaintextHash);
+impl_domain_separator!(tlsn_core::transcript::ServerFinishedTranscriptHash);
+impl_domain_separator!(tlsn_core::tls13::Tls13KeyExchangeBinding);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tlsn_core::{
+        connection::{CertBinding, CertBindingV1_2, CertBindingV1_3, ConnectionInfo, TlsVersion},
+        transcript::ServerFinishedTranscriptHash,
+    };
+
+    #[test]
+    fn canonical_serialization_is_deterministic_bcs() {
+        let info = ConnectionInfo {
+            time: 1,
+            version: TlsVersion::V1_2,
+            transcript_length: tlsn_core::connection::TranscriptLength {
+                sent: 2,
+                received: 3,
+            },
+        };
+        let bytes = info.serialize();
+        assert_eq!(bytes, bcs::to_bytes(&info).unwrap());
+        assert_eq!(bytes, info.serialize());
+    }
+
+    #[test]
+    fn domain_separators_are_stable_and_distinct() {
+        let binding = CertBinding::V1_2(CertBindingV1_2 {
+            client_random: [0; 32],
+            server_random: [0; 32],
+            server_ephemeral_key: tlsn_core::connection::ServerEphemKey {
+                typ: tlsn_core::connection::KeyType::SECP256R1,
+                key: vec![],
+            },
+        });
+        let binding13 = CertBindingV1_3 {
+            cv_transcript_hash: [0; 32],
+            sig_scheme: tlsn_core::connection::SignatureScheme13::RsaPssRsaeSha256,
+        };
+        let hash = ServerFinishedTranscriptHash::new([0; 32]);
+        let domain = binding.domain();
+        assert_eq!(domain.len(), 16);
+        assert_eq!(domain, binding.clone().domain());
+        assert_ne!(domain, binding13.domain());
+        assert_ne!(binding13.domain(), hash.domain());
+    }
+}

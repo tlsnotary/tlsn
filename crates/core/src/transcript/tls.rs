@@ -2,7 +2,7 @@
 
 use super::record::{Record, RecordBody};
 use crate::{
-    connection::{CertBinding, ServerName, ServerSignature, TlsVersion},
+    connection::{CertBinding, HandshakeData, ServerName, ServerSignature, TlsVersion},
     transcript::{Direction, Transcript, tls::builder::SfHashInput},
     webpki::CertificateDer,
 };
@@ -14,9 +14,177 @@ mod builder;
 mod tls13_crypto;
 pub use builder::{TlsTranscriptBuilder, peek_tls_version_and_sh_hash};
 pub use tls13_crypto::{
-    decrypt_record, decrypt_record_inner, finished_key, seal_record_inner, traffic_keys,
-    verify_data,
+    decrypt_record, decrypt_record_inner, finished_key, seal_record_inner, tls13_flight_commitment,
+    traffic_keys, verify_data,
 };
+
+/// Raw TLS 1.2 handshake transcript covered by the server Finished verify data
+/// (`ClientHello..client Finished`).
+///
+/// Contains the canonical encoded handshake messages (including handshake
+/// headers, excluding record headers/CCS/server Finished).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Tls12HandshakeTranscript(Vec<u8>);
+
+impl Tls12HandshakeTranscript {
+    /// Creates a new raw TLS 1.2 handshake transcript.
+    pub fn new(bytes: Vec<u8>) -> Self {
+        Self(bytes)
+    }
+
+    /// Returns the raw transcript bytes.
+    pub fn as_bytes(&self) -> &[u8] {
+        &self.0
+    }
+
+    /// Consumes the transcript and returns its bytes.
+    pub fn into_bytes(self) -> Vec<u8> {
+        self.0
+    }
+}
+
+impl From<Vec<u8>> for Tls12HandshakeTranscript {
+    fn from(bytes: Vec<u8>) -> Self {
+        Self(bytes)
+    }
+}
+
+impl AsRef<[u8]> for Tls12HandshakeTranscript {
+    fn as_ref(&self) -> &[u8] {
+        &self.0
+    }
+}
+
+impl Tls12HandshakeTranscript {
+    /// Returns the SHA-256 hash of this transcript, as covered by the TLS 1.2
+    /// server Finished verify data.
+    pub fn server_finished_hash(&self) -> ServerFinishedTranscriptHash {
+        ServerFinishedTranscriptHash::new(Sha256::digest(&self.0).into())
+    }
+
+    /// Verifies this transcript against the expected server Finished
+    /// transcript hash and parses it into its authenticated facts.
+    ///
+    /// Enforces the canonical TLS 1.2 handshake message sequence and rejects
+    /// trailing or malformed messages.
+    pub fn verify(
+        &self,
+        expected_hash: &ServerFinishedTranscriptHash,
+    ) -> Result<ParsedTls12Handshake, TlsTranscriptError> {
+        if self.server_finished_hash() != *expected_hash {
+            return Err(TlsTranscriptError::validation(
+                "TLS 1.2 handshake transcript does not match the server Finished transcript hash",
+            ));
+        }
+
+        builder::parse_tls12_handshake_transcript(&self.0)
+    }
+}
+
+/// Facts extracted from a verified TLS 1.2 handshake transcript.
+#[derive(Debug, Clone)]
+pub struct ParsedTls12Handshake {
+    pub(crate) sni: Option<ServerName>,
+    pub(crate) handshake: HandshakeData,
+    pub(crate) client_finished_vd: [u8; 12],
+}
+
+impl ParsedTls12Handshake {
+    /// Returns the SNI from the authenticated ClientHello, if present.
+    pub fn sni(&self) -> Option<&ServerName> {
+        self.sni.as_ref()
+    }
+
+    /// Returns the handshake data extracted from the authenticated transcript.
+    pub fn handshake(&self) -> &HandshakeData {
+        &self.handshake
+    }
+
+    /// Returns the client Finished verify data from the authenticated transcript.
+    pub fn client_finished_vd(&self) -> &[u8; 12] {
+        &self.client_finished_vd
+    }
+}
+
+/// Canonical TLS 1.3 handshake transcript (`ClientHello..server Finished`).
+///
+/// Contains the plaintext handshake messages (including handshake headers)
+/// from `ClientHello` through the server `Finished`. Its SHA-256 hash is the
+/// TLS 1.3 `h3` transcript hash used by the key schedule.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Tls13HandshakeTranscript(Vec<u8>);
+
+impl Tls13HandshakeTranscript {
+    /// Creates a new raw TLS 1.3 handshake transcript.
+    pub fn new(bytes: Vec<u8>) -> Self {
+        Self(bytes)
+    }
+
+    /// Returns the raw transcript bytes.
+    pub fn as_bytes(&self) -> &[u8] {
+        &self.0
+    }
+
+    /// Consumes the transcript and returns its bytes.
+    pub fn into_bytes(self) -> Vec<u8> {
+        self.0
+    }
+
+    /// Returns the SHA-256 hash of this transcript (`h3`, the server Finished
+    /// transcript hash).
+    pub fn server_finished_hash(&self) -> [u8; 32] {
+        Sha256::digest(&self.0).into()
+    }
+}
+
+impl From<Vec<u8>> for Tls13HandshakeTranscript {
+    fn from(bytes: Vec<u8>) -> Self {
+        Self(bytes)
+    }
+}
+
+impl AsRef<[u8]> for Tls13HandshakeTranscript {
+    fn as_ref(&self) -> &[u8] {
+        &self.0
+    }
+}
+
+/// Authenticated TLS 1.2 server Finished handshake transcript hash.
+///
+/// This is the hash of the handshake messages covered by the server's
+/// `Finished` verify data (`ClientHello..client Finished`). It can be used to
+/// bind a later-disclosed raw handshake transcript to the session.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct ServerFinishedTranscriptHash([u8; 32]);
+
+impl ServerFinishedTranscriptHash {
+    /// Creates a new server Finished transcript hash.
+    pub const fn new(bytes: [u8; 32]) -> Self {
+        Self(bytes)
+    }
+
+    /// Returns the hash bytes.
+    pub const fn as_bytes(&self) -> &[u8; 32] {
+        &self.0
+    }
+
+    /// Consumes the hash and returns its bytes.
+    pub const fn into_bytes(self) -> [u8; 32] {
+        self.0
+    }
+}
+
+impl From<[u8; 32]> for ServerFinishedTranscriptHash {
+    fn from(bytes: [u8; 32]) -> Self {
+        Self(bytes)
+    }
+}
+
+impl AsRef<[u8]> for ServerFinishedTranscriptHash {
+    fn as_ref(&self) -> &[u8] {
+        &self.0
+    }
+}
 
 /// A transcript of TLS records sent and received by the prover.
 ///
@@ -60,6 +228,9 @@ pub(crate) struct Tls12Transcript {
     pub(crate) cf_hash: Option<[u8; 32]>,
     pub(crate) session_hash: Option<[u8; 32]>,
     pub(crate) sf_hash: Option<SfHashInput>,
+    /// Hash of the handshake transcript covered by the server Finished verify
+    /// data (`ClientHello..client Finished`).
+    pub(crate) server_finished_transcript_hash: Option<ServerFinishedTranscriptHash>,
 }
 
 /// Fields specific to a TLS 1.3 transcript.
@@ -201,6 +372,28 @@ impl TlsTranscript {
         }
     }
 
+    /// Returns the server Finished handshake transcript hash, if available.
+    ///
+    /// This is the hash over `ClientHello..client Finished` that was covered
+    /// by the server's `Finished` verify data.
+    ///
+    /// **TLS 1.2 only**; `None` for TLS 1.3.
+    pub fn server_finished_transcript_hash(&self) -> Option<&ServerFinishedTranscriptHash> {
+        match &self.body {
+            TlsTranscriptBody::Tls12(body) => body.server_finished_transcript_hash.as_ref(),
+            TlsTranscriptBody::Tls13(_) => None,
+        }
+    }
+
+    /// Sets the server Finished handshake transcript hash.
+    ///
+    /// Ignored for TLS 1.3 transcripts.
+    pub fn set_server_finished_transcript_hash(&mut self, hash: ServerFinishedTranscriptHash) {
+        if let TlsTranscriptBody::Tls12(body) = &mut self.body {
+            body.server_finished_transcript_hash = Some(hash);
+        }
+    }
+
     /// Returns the server finished hash given the client finished verify
     /// data.
     ///
@@ -229,6 +422,34 @@ impl TlsTranscript {
 
         let sf_hash = hasher.finalize().into();
         Some(sf_hash)
+    }
+
+    /// Returns the reconstructed TLS 1.2 handshake transcript
+    /// (`ClientHello..client Finished`) given the client Finished verify data.
+    ///
+    /// **TLS 1.2 only**; `None` for TLS 1.3 or when the transcript was not
+    /// reconstructed from wire handshake bytes.
+    pub fn tls12_handshake_transcript(&self, cf_vd: &[u8; 12]) -> Option<Tls12HandshakeTranscript> {
+        let TlsTranscriptBody::Tls12(body) = &self.body else {
+            return None;
+        };
+        let SfHashInput {
+            sent_hs_bytes,
+            recv_hs_bytes,
+            sent_ch_end,
+            recv_shd_end,
+        } = body.sf_hash.as_ref()?;
+
+        let mut transcript =
+            Vec::with_capacity(sent_hs_bytes.len() + recv_shd_end + 4 + cf_vd.len());
+        transcript.extend_from_slice(&sent_hs_bytes[..*sent_ch_end]);
+        transcript.extend_from_slice(&recv_hs_bytes[..*recv_shd_end]);
+        transcript.extend_from_slice(&sent_hs_bytes[*sent_ch_end..]);
+        // Client Finished handshake message header + verify data.
+        transcript.extend_from_slice(&[0x14, 0x00, 0x00, 0x0c]);
+        transcript.extend_from_slice(cf_vd);
+
+        Some(Tls12HandshakeTranscript::new(transcript))
     }
 
     /// Returns the TLS 1.3 ServerHello transcript hash
@@ -503,7 +724,7 @@ pub(crate) fn inner_type_byte(typ: ContentType) -> u8 {
 pub struct TlsTranscriptError(#[from] ErrorRepr);
 
 impl TlsTranscriptError {
-    fn parse(msg: impl Into<String>) -> Self {
+    pub(crate) fn parse(msg: impl Into<String>) -> Self {
         Self(ErrorRepr::Parse(msg.into()))
     }
 
@@ -775,9 +996,43 @@ mod tests {
                 cf_hash: None,
                 session_hash: None,
                 sf_hash: None,
+                server_finished_transcript_hash: None,
             }),
         };
         assert!(transcript.tls13_record_metadata().is_err());
         assert_eq!(transcript.version(), TlsVersion::V1_2);
+    }
+
+    #[test]
+    fn tls12_transcript_exposes_server_finished_hash() {
+        let hash = ServerFinishedTranscriptHash::new([0xab; 32]);
+        let mut transcript = TlsTranscript {
+            time: 0,
+            server_signature: None,
+            server_cert_chain: None,
+            sent: vec![],
+            recv: vec![],
+            client_sni: None,
+            body: TlsTranscriptBody::Tls12(Tls12Transcript {
+                certificate_binding: CertBinding::V1_2(CertBindingV1_2 {
+                    client_random: [0u8; 32],
+                    server_random: [0u8; 32],
+                    server_ephemeral_key: ServerEphemKey {
+                        typ: KeyType::SECP256R1,
+                        key: vec![0u8; 65],
+                    },
+                }),
+                cf_hash: None,
+                session_hash: None,
+                sf_hash: None,
+                server_finished_transcript_hash: None,
+            }),
+        };
+        assert!(transcript.server_finished_transcript_hash().is_none());
+        transcript.set_server_finished_transcript_hash(hash);
+        assert_eq!(transcript.server_finished_transcript_hash(), Some(&hash));
+
+        let tls13 = tls13_transcript(Some(1), Some(vec![1]));
+        assert!(tls13.server_finished_transcript_hash().is_none());
     }
 }

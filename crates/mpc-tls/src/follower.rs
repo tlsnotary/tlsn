@@ -1,3 +1,4 @@
+use crate::MpcTlsTranscript;
 use crate::{
     Config, MpcTlsError, Role, SessionKeysVersion, Vm,
     record_layer::{
@@ -22,7 +23,7 @@ use mpz_ot::{
 };
 use mpz_share_conversion::ShareConversionReceiver;
 use std::mem;
-use tlsn_core::{connection::TlsVersion, transcript::TlsTranscript};
+use tlsn_core::connection::TlsVersion;
 
 use tracing::instrument;
 
@@ -260,7 +261,7 @@ impl MpcTlsFollower {
     /// Dispatches to the TLS 1.2 or TLS 1.3 verifier once the expected
     /// version is known from the configuration.
     #[instrument(skip_all, err)]
-    pub async fn run(mut self) -> Result<(Context, TlsTranscript), MpcTlsError> {
+    pub async fn run(mut self) -> Result<(Context, MpcTlsTranscript), MpcTlsError> {
         let State::Ready { core, pending } = self.state.take() else {
             return Err(MpcTlsError::state("must be in ready state to run"));
         };
@@ -269,10 +270,14 @@ impl MpcTlsFollower {
 
         match (self.config.tls_version, pending) {
             (TlsVersion::V1_2, Pending::Tls12 { prf, cf_vd, sf_vd }) => {
-                tls12::run(ctx, core, prf, cf_vd, sf_vd).await
+                tls12::run(ctx, core, prf, cf_vd, sf_vd)
+                    .await
+                    .map(|(ctx, transcript)| (ctx, MpcTlsTranscript::Complete(transcript)))
             }
             (TlsVersion::V1_3, Pending::Tls13 { ks13, output }) => {
-                tls13::run(ctx, core, ks13, output.c_hs, output.s_hs).await
+                tls13::run(ctx, core, ks13, output.c_hs, output.s_hs)
+                    .await
+                    .map(|(ctx, pending)| (ctx, MpcTlsTranscript::PendingTls13(pending)))
             }
             _ => Err(MpcTlsError::state(
                 "configured TLS version does not match the allocated session",
@@ -289,5 +294,52 @@ impl std::fmt::Debug for State {
             Self::Ready { .. } => "Ready",
             Self::Error => "Error",
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use mpz_common::context::test_st_context;
+    use mpz_core::Block;
+    use mpz_ideal_vm::IdealVm;
+    use mpz_ot::ideal::rcot::ideal_rcot;
+    use mpz_ot::rcot::shared::{SharedRCOTReceiver, SharedRCOTSender};
+    use rand::SeedableRng;
+    use rand::rngs::StdRng;
+    use std::sync::Arc;
+    use tokio::sync::Mutex;
+
+    fn make_follower(tls_version: TlsVersion) -> MpcTlsFollower {
+        let config = Config::builder()
+            .max_sent(0)
+            .max_recv_online(0)
+            .max_recv(0)
+            .tls_version(tls_version)
+            .build()
+            .unwrap();
+        let (ctx, _peer_ctx) = test_st_context(1024);
+        let mut rng = StdRng::seed_from_u64(8);
+        let (send, recv) = ideal_rcot(Block::random(&mut rng), Block::random(&mut rng));
+        let cot_send = SharedRCOTSender::new(send);
+        let cot_recv = SharedRCOTReceiver::new(recv);
+        let vm: Vm = Arc::new(Mutex::new(IdealVm::new()));
+        MpcTlsFollower::new(config, ctx, vm, cot_send, cot_recv)
+    }
+
+    #[tokio::test]
+    async fn fresh_follower_rejects_lifecycle_transitions() {
+        let mut follower = make_follower(TlsVersion::V1_2);
+        let err = follower.preprocess().await.unwrap_err();
+        assert!(
+            err.to_string()
+                .contains("must be in setup state to preprocess")
+        );
+        let err = follower.run().await.unwrap_err();
+        assert!(err.to_string().contains("must be in ready state to run"));
+
+        // Both versions construct cleanly in the initial state.
+        let follower13 = make_follower(TlsVersion::V1_3);
+        assert!(format!("{:?}", follower13).contains("MpcTlsFollower"));
     }
 }

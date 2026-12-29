@@ -8,7 +8,7 @@ publish = false
 
 [dependencies]
 bincode = "1.3"
-rand = "0.9"
+rand = "0.10"
 rangeset = "0.4"
 tlsn-attestation = { path = "../..", features = ["fixtures"] }
 tlsn-core = { path = "../../../core", features = ["fixtures"] }
@@ -32,7 +32,7 @@ use tlsn_attestation::{
     signing::SignatureAlgId,
 };
 use tlsn_core::{
-    fixtures::ConnectionFixture,
+    fixtures::{ConnectionFixture, tls12_handshake_transcript_fixture},
     hash::{Blake3, Blinder, HashAlgId},
     transcript::{
         Direction, Transcript, TranscriptCommitment, TranscriptSecret,
@@ -49,11 +49,14 @@ fn main() {
     let transcript = Transcript::new(GET_WITH_HEADER, OK_JSON);
     let (sent_len, recv_len) = transcript.len();
 
+    let connection = ConnectionFixture::tlsnotary(transcript.length());
+    let handshake_transcript = tls12_handshake_transcript_fixture(&connection);
+    let server_finished_transcript_hash = handshake_transcript.server_finished_hash();
     let ConnectionFixture {
         server_name,
         connection_info,
         server_cert_data,
-    } = ConnectionFixture::tlsnotary(transcript.length());
+    } = connection;
 
     let cert_binding = server_cert_data.binding.clone();
 
@@ -96,6 +99,7 @@ fn main() {
     request_builder
         .server_name(server_name)
         .handshake_data(server_cert_data)
+        .handshake_transcript(handshake_transcript)
         .transcript(transcript)
         .transcript_commitments(
             vec![
@@ -122,6 +126,8 @@ fn main() {
     attestation_builder
         .connection_info(connection_info)
         .cert_binding(cert_binding)
+        .unwrap()
+        .server_finished_transcript_hash(server_finished_transcript_hash)
         .transcript_commitments(vec![
             TranscriptCommitment::Hash(sent_hash_commitment),
             TranscriptCommitment::Hash(recv_hash_commitment),

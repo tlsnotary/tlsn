@@ -19,14 +19,32 @@ use std::{
     task::Poll,
 };
 use tls_core::dns::ServerName;
-use tlsn_core::{config::tls::TlsClientConfig, connection::TlsVersion, transcript::TlsTranscript};
+use tlsn_core::{
+    config::tls::TlsClientConfig,
+    connection::TlsVersion,
+    transcript::{Tls12HandshakeTranscript, Tls13HandshakeTranscript, TlsTranscript},
+};
 use tlsn_deap::Deap;
 use tokio::sync::Mutex;
 use tracing::{Span, debug, instrument, trace, warn};
 use webpki::anchor_from_trusted_cert;
 
-type FinalizeFuture =
-    Box<dyn Future<Output = Result<(InnerState, Context, TlsTranscript), TlsnError>> + Send>;
+type FinalizeFuture = Box<
+    dyn Future<
+            Output = Result<
+                (
+                    InnerState,
+                    Context,
+                    TlsTranscript,
+                    Option<Tls12HandshakeTranscript>,
+                    Option<Tls13HandshakeTranscript>,
+                    Option<mpc_tls::Tls13HandshakeRaw>,
+                    Option<mpc_tls::HandshakeTrafficSecrets>,
+                ),
+                TlsnError,
+            >,
+        > + Send,
+>;
 
 pub(crate) struct MpcTlsClient {
     state: State,
@@ -247,6 +265,10 @@ impl TlsClient for MpcTlsClient {
         self.close.peer_closed()
     }
 
+    fn is_mpc(&self) -> bool {
+        true
+    }
+
     fn decrypt(&self) -> Arc<DecryptState> {
         self.decrypt.clone()
     }
@@ -416,10 +438,23 @@ impl TlsClient for MpcTlsClient {
                         self.close.mark_drained();
                         debug_assert!(self.close.can_finalize());
 
-                        let (ctx, transcript) =
-                            inner.tls.finish().expect("connection should be closed");
+                        let (
+                            ctx,
+                            transcript,
+                            tls12_handshake_transcript,
+                            tls13_handshake_transcript,
+                            tls13_handshake_raw,
+                            tls13_handshake_secrets,
+                        ) = inner.tls.finish().expect("connection should be closed");
                         self.state = State::Finalizing {
-                            fut: Box::pin(inner.finalize(ctx, transcript)),
+                            fut: Box::pin(inner.finalize(
+                                ctx,
+                                transcript,
+                                tls12_handshake_transcript,
+                                tls13_handshake_transcript,
+                                tls13_handshake_raw,
+                                tls13_handshake_secrets,
+                            )),
                         };
                         self.poll(cx)
                     }
@@ -439,7 +474,15 @@ impl TlsClient for MpcTlsClient {
             }
             State::Finalizing { mut fut } => match fut.poll_unpin(cx) {
                 Poll::Ready(output) => {
-                    let (inner, ctx, tls_transcript) = output?;
+                    let (
+                        inner,
+                        ctx,
+                        tls_transcript,
+                        tls12_handshake_transcript,
+                        tls13_handshake_transcript,
+                        tls13_handshake_raw,
+                        tls13_handshake_secrets,
+                    ) = output?;
                     let InnerState { vm, keys, .. } = inner;
 
                     let (_, vm) = Arc::into_inner(vm)
@@ -452,6 +495,10 @@ impl TlsClient for MpcTlsClient {
                     let output = TlsOutput {
                         keys: crate::deps::into_tls_keys(keys),
                         tls_transcript,
+                        tls12_handshake_transcript,
+                        tls13_handshake_transcript,
+                        tls13_handshake_raw,
+                        tls13_handshake_secrets,
                     };
 
                     self.state = State::Finished;
@@ -560,11 +607,27 @@ impl InnerState {
     }
 
     #[instrument(parent = &self.span, level = "debug", skip_all, err)]
+    #[allow(clippy::type_complexity)]
     async fn finalize(
         self,
         mut ctx: Context,
         transcript: TlsTranscript,
-    ) -> Result<(Self, Context, TlsTranscript), TlsnError> {
+        tls12_handshake_transcript: Option<Tls12HandshakeTranscript>,
+        tls13_handshake_transcript: Option<Tls13HandshakeTranscript>,
+        tls13_handshake_raw: Option<mpc_tls::Tls13HandshakeRaw>,
+        tls13_handshake_secrets: Option<mpc_tls::HandshakeTrafficSecrets>,
+    ) -> Result<
+        (
+            Self,
+            Context,
+            TlsTranscript,
+            Option<Tls12HandshakeTranscript>,
+            Option<Tls13HandshakeTranscript>,
+            Option<mpc_tls::Tls13HandshakeRaw>,
+            Option<mpc_tls::HandshakeTrafficSecrets>,
+        ),
+        TlsnError,
+    > {
         {
             let mut vm = self.vm.try_lock().expect("VM should not be locked");
 
@@ -577,7 +640,15 @@ impl InnerState {
         }
 
         debug!("MPC-TLS done");
-        Ok((self, ctx, transcript))
+        Ok((
+            self,
+            ctx,
+            transcript,
+            tls12_handshake_transcript,
+            tls13_handshake_transcript,
+            tls13_handshake_raw,
+            tls13_handshake_secrets,
+        ))
     }
 
     fn is_record_layer_empty(&self) -> bool {
@@ -629,4 +700,53 @@ fn create_client_config(
     client_config.restrict_to_version(tls_version);
 
     Ok(client_config)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tlsn_core::{
+        config::tls::TlsClientConfig,
+        connection::ServerName,
+        webpki::{CertificateDer, RootCertStore},
+    };
+
+    fn client_config(root_certs: Vec<Vec<u8>>, client_auth: bool) -> TlsClientConfig {
+        let mut builder = TlsClientConfig::builder()
+            .server_name(ServerName::Dns("test-server.io".try_into().unwrap()))
+            .root_store(RootCertStore {
+                roots: root_certs.into_iter().map(CertificateDer).collect(),
+            });
+        if client_auth {
+            builder = builder.client_auth((
+                vec![CertificateDer(tls_server_fixture::SERVER_CERT_DER.to_vec())],
+                tlsn_core::webpki::PrivateKeyDer(tls_server_fixture::SERVER_KEY_DER.to_vec()),
+            ));
+        }
+        builder.build().unwrap()
+    }
+
+    #[test]
+    fn create_client_config_accepts_valid_roots_for_both_versions() {
+        let config = client_config(vec![tls_server_fixture::CA_CERT_DER.to_vec()], false);
+        assert!(create_client_config(&config, TlsVersion::V1_2).is_ok());
+        assert!(create_client_config(&config, TlsVersion::V1_3).is_ok());
+    }
+
+    #[test]
+    fn create_client_config_rejects_invalid_root_certificate() {
+        let config = client_config(vec![vec![0, 1, 2, 3]], false);
+        let err = match create_client_config(&config, TlsVersion::V1_2) {
+            Err(err) => err,
+            Ok(_) => panic!("invalid root certificate should be rejected"),
+        };
+        assert!(err.to_string().contains("failed to parse root certificate"));
+    }
+
+    #[test]
+    fn create_client_config_configures_client_auth() {
+        let config = client_config(vec![tls_server_fixture::CA_CERT_DER.to_vec()], true);
+        assert!(create_client_config(&config, TlsVersion::V1_2).is_ok());
+        assert!(create_client_config(&config, TlsVersion::V1_3).is_ok());
+    }
 }

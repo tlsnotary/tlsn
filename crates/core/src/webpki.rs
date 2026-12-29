@@ -70,6 +70,30 @@ impl RootCertStore {
     }
 }
 
+/// Returns whether a certificate covers multiple hostnames through multiple
+/// DNS subject alternative names or a wildcard SAN.
+pub fn is_multi_tenant_certificate(cert: &CertificateDer) -> Result<bool, ServerCertVerifierError> {
+    let der = webpki_types::CertificateDer::from(cert.0.as_slice());
+    let cert = webpki::EndEntityCert::try_from(&der).map_err(|e| {
+        ServerCertVerifierError::InvalidEndEntityCertificate {
+            cert: cert.clone(),
+            reason: e.to_string(),
+        }
+    })?;
+
+    let mut dns_names = std::collections::HashSet::new();
+    let mut has_wildcard = false;
+    for name in cert.valid_dns_names() {
+        let name = name.trim_end_matches('.').to_ascii_lowercase();
+        if name.contains('*') {
+            has_wildcard = true;
+        }
+        dns_names.insert(name);
+    }
+
+    Ok(has_wildcard || dns_names.len() > 1)
+}
+
 /// Server certificate verifier.
 #[derive(Debug)]
 pub struct ServerCertVerifier {
@@ -184,4 +208,59 @@ pub enum ServerCertVerifierError {
     /// Failed to verify certificate is valid for provided server name.
     #[error("failed to verify certificate is valid for provided server name")]
     InvalidServerName,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn single_tenant_cert() -> CertificateDer {
+        CertificateDer(tls_server_fixture::SERVER_CERT_DER.to_vec())
+    }
+
+    #[test]
+    fn single_name_certificate_is_not_multi_tenant() {
+        assert!(!is_multi_tenant_certificate(&single_tenant_cert()).unwrap());
+    }
+
+    #[test]
+    fn multiple_san_certificate_is_multi_tenant() {
+        let cert = CertificateDer(include_bytes!("fixtures/data/tlsnotary.org/ee.der").to_vec());
+        assert!(is_multi_tenant_certificate(&cert).unwrap());
+    }
+
+    #[test]
+    fn wildcard_san_certificate_is_multi_tenant() {
+        let cert = CertificateDer(include_bytes!("fixtures/data/appliedzkp.org/ee.der").to_vec());
+        assert!(is_multi_tenant_certificate(&cert).unwrap());
+    }
+
+    #[test]
+    fn invalid_certificate_is_rejected() {
+        let cert = CertificateDer(vec![0, 1, 2, 3]);
+        let err = is_multi_tenant_certificate(&cert).unwrap_err();
+        assert!(matches!(
+            err,
+            ServerCertVerifierError::InvalidEndEntityCertificate { .. }
+        ));
+    }
+
+    #[test]
+    fn pem_error_and_root_store_validation() {
+        assert!(CertificateDer::from_pem_slice(b"not pem").is_err());
+        assert!(PrivateKeyDer::from_pem_slice(b"not pem").is_err());
+
+        let verifier = ServerCertVerifier::new(&RootCertStore {
+            roots: vec![CertificateDer(
+                include_bytes!("fixtures/data/tlsnotary.org/ca.der").to_vec(),
+            )],
+        });
+        assert!(verifier.is_ok());
+        assert!(
+            ServerCertVerifier::new(&RootCertStore {
+                roots: vec![CertificateDer(vec![1, 2, 3])],
+            })
+            .is_err()
+        );
+    }
 }

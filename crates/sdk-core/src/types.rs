@@ -291,7 +291,9 @@ pub struct Reveal {
     pub recv: Vec<Range<usize>>,
     /// Whether to reveal the server identity.
     ///
-    /// Enabled by default. Hidden server identity is not supported for TLS 1.3.
+    /// Enabled by default. Hidden server identity is supported only in MPC
+    /// mode (TLS 1.2 and TLS 1.3). Proxy mode always exposes the server
+    /// identity to the verifier.
     pub server_identity: bool,
 }
 
@@ -319,7 +321,7 @@ impl Reveal {
 
     /// Sets whether to reveal the server identity.
     ///
-    /// Setting this to `false` is only supported for TLS 1.2.
+    /// Setting this to `false` is supported only in MPC mode.
     pub fn server_identity(mut self, reveal: bool) -> Self {
         self.server_identity = reveal;
         self
@@ -562,5 +564,43 @@ mod tests {
         assert_eq!(req.method(), hyper::Method::GET);
         let body = req.into_body().collect().await.unwrap().to_bytes();
         assert!(body.is_empty());
+    }
+
+    #[test]
+    fn reveal_defaults_to_revealing_server_identity_and_can_hide_it() {
+        let reveal = Reveal::new();
+        assert!(reveal.server_identity);
+        assert!(reveal.sent.is_empty());
+        assert!(reveal.recv.is_empty());
+
+        let reveal = Reveal::default()
+            .sent(0..4)
+            .recv(2..6)
+            .server_identity(false);
+        assert!(!reveal.server_identity);
+        assert_eq!(reveal.sent, vec![0..4]);
+        assert_eq!(reveal.recv, vec![2..6]);
+
+        let encoded = serde_json::to_string(&reveal).unwrap();
+        let decoded: Reveal = serde_json::from_str(&encoded).unwrap();
+        assert!(!decoded.server_identity);
+        assert_eq!(decoded.sent, vec![0..4]);
+        assert_eq!(decoded.recv, vec![2..6]);
+    }
+
+    #[test]
+    fn hash_algorithm_converts_to_core_ids() {
+        assert_eq!(
+            tlsn_core::hash::HashAlgId::from(HashAlgorithm::Blake3),
+            tlsn_core::hash::HashAlgId::BLAKE3
+        );
+        assert_eq!(
+            tlsn_core::hash::HashAlgId::from(HashAlgorithm::Sha256),
+            tlsn_core::hash::HashAlgId::SHA256
+        );
+        assert_eq!(
+            tlsn_core::hash::HashAlgId::from(HashAlgorithm::Keccak256),
+            tlsn_core::hash::HashAlgId::KECCAK256
+        );
     }
 }

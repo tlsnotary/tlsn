@@ -368,6 +368,17 @@ impl HandshakeData {
         }
     }
 
+    /// Returns whether the server certificate covers multiple hostnames
+    /// through multiple DNS subject alternative names or a wildcard SAN.
+    pub fn is_multi_tenant_certificate(&self) -> Result<bool, HandshakeVerificationError> {
+        let end_entity = self
+            .certs
+            .first()
+            .ok_or(HandshakeVerificationError::MissingCerts)?;
+        crate::webpki::is_multi_tenant_certificate(end_entity)
+            .map_err(HandshakeVerificationError::ServerCert)
+    }
+
     /// Verifies the cert chain to a trusted root at `time` for `server_name`.
     fn verify_cert_chain(
         &self,
@@ -970,5 +981,55 @@ mod tests {
             err.unwrap_err(),
             HandshakeVerificationError::ServerCert(_)
         ));
+    }
+
+    #[test]
+    fn multi_tenant_certificate_inspection() {
+        // tlsnotary.org's fixture certificate has multiple DNS SANs.
+        let tlsnotary = tlsnotary();
+        assert!(
+            tlsnotary
+                .server_cert_data
+                .is_multi_tenant_certificate()
+                .unwrap()
+        );
+
+        // appliedzkp.org's fixture certificate uses a wildcard SAN.
+        let appliedzkp = appliedzkp();
+        assert!(
+            appliedzkp
+                .server_cert_data
+                .is_multi_tenant_certificate()
+                .unwrap()
+        );
+
+        // The single-host test server certificate is not multi-tenant.
+        let mut single = tlsnotary;
+        single.server_cert_data.certs =
+            vec![CertificateDer(tls_server_fixture::SERVER_CERT_DER.to_vec())];
+        assert!(
+            !single
+                .server_cert_data
+                .is_multi_tenant_certificate()
+                .unwrap()
+        );
+    }
+
+    #[test]
+    fn multi_tenant_certificate_inspection_requires_end_entity_cert() {
+        let mut data = tlsnotary();
+        data.server_cert_data.certs.clear();
+        let err = data
+            .server_cert_data
+            .is_multi_tenant_certificate()
+            .unwrap_err();
+        assert!(matches!(err, HandshakeVerificationError::MissingCerts));
+
+        data.server_cert_data.certs = vec![CertificateDer(vec![1, 2, 3])];
+        let err = data
+            .server_cert_data
+            .is_multi_tenant_certificate()
+            .unwrap_err();
+        assert!(matches!(err, HandshakeVerificationError::ServerCert(_)));
     }
 }

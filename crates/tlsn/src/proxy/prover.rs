@@ -7,13 +7,14 @@ use crate::{
     proxy::{References, SecretVisibility, TlsBytes, VerifyDataCheck, alloc_proxy_refs},
 };
 use hmac_sha256::{KeySchedule13, MSMode, NetworkMode, Prf, PrfConfig};
+use mpc_tls::HandshakeTrafficSecrets;
 use mpz_common::Context;
 use mpz_memory_core::MemoryExt;
 use mpz_vm_core::Execute;
 use serio::SinkExt;
 use tlsn_core::{
     connection::TlsVersion,
-    transcript::{TlsTranscript, peek_tls_version_and_sh_hash},
+    transcript::{ServerFinishedTranscriptHash, TlsTranscript, peek_tls_version_and_sh_hash},
 };
 
 #[derive(Debug)]
@@ -95,12 +96,7 @@ impl ProxyProver {
             CapturedSecrets::V1_2 { .. } => TlsVersion::V1_2,
             CapturedSecrets::V1_3 { .. } => TlsVersion::V1_3,
         };
-        if negotiated != self.tls_version {
-            return Err(TlsnError::internal().with_msg(format!(
-                "server negotiated {negotiated:?} but {:?} was expected",
-                self.tls_version
-            )));
-        }
+        ensure_negotiated_version(negotiated, self.tls_version)?;
 
         match secrets {
             CapturedSecrets::V1_2 { ms } => self.finalize_v1_2(ms, time, traffic).await,
@@ -132,7 +128,7 @@ impl ProxyProver {
         time: u64,
         traffic: TlsBytes,
     ) -> Result<(Context, ProverZk, TlsOutput), TlsnError> {
-        let tls_transcript = TlsTranscript::builder()
+        let mut tls_transcript = TlsTranscript::builder()
             .time(time)
             .tls_sent(&traffic.tls_sent)
             .tls_recv(&traffic.tls_recv)
@@ -203,6 +199,11 @@ impl ProxyProver {
         let sf_hash: [u8; 32] = tls_transcript
             .sf_hash(&cf_vd)
             .expect("server finished hash should be available");
+        let tls12_handshake_transcript = tls_transcript
+            .tls12_handshake_transcript(&cf_vd)
+            .expect("reconstructed TLS 1.2 handshake transcript should be available");
+        tls_transcript
+            .set_server_finished_transcript_hash(ServerFinishedTranscriptHash::new(sf_hash));
 
         self.prf
             .set_sf_hash(sf_hash)
@@ -247,6 +248,10 @@ impl ProxyProver {
         let output = TlsOutput {
             keys: TlsKeys::V1_2(refs.keys),
             tls_transcript,
+            tls12_handshake_transcript: Some(tls12_handshake_transcript),
+            tls13_handshake_transcript: None,
+            tls13_handshake_raw: None,
+            tls13_handshake_secrets: None,
         };
 
         Ok((self.ctx, self.vm, output))
@@ -333,18 +338,22 @@ impl ProxyProver {
         // (`content || type || padding`), framing `Record.typ`/`plaintext`/
         // `content_len`. These cleartext keys are only the prover's framing
         // input; the ZK proof still uses `refs.keys13`.
-        let tls_transcript = TlsTranscript::builder()
-            .time(time)
-            .tls_sent(&traffic.tls_sent)
-            .tls_recv(&traffic.tls_recv)
-            .handshake_secrets(c_hs, s_hs)
-            .tls13_app_secrets(client_ap_traffic_secret, server_ap_traffic_secret)
-            .build()
-            .map_err(|e| {
-                TlsnError::internal()
-                    .with_msg("prover could not build tls 1.3 transcript")
-                    .with_source(e)
-            })?;
+        let (tls_transcript, tls13_handshake_transcript, tls13_handshake_raw) =
+            TlsTranscript::builder()
+                .time(time)
+                .tls_sent(&traffic.tls_sent)
+                .tls_recv(&traffic.tls_recv)
+                .handshake_secrets(c_hs, s_hs)
+                .tls13_app_secrets(client_ap_traffic_secret, server_ap_traffic_secret)
+                .build_with_tls13_evidence()
+                .map_err(|e| {
+                    TlsnError::internal()
+                        .with_msg("prover could not build tls 1.3 transcript")
+                        .with_source(e)
+                })?;
+        let tls13_handshake_raw = tls13_handshake_raw.ok_or_else(|| {
+            TlsnError::internal().with_msg("prover could not extract tls 1.3 handshake evidence")
+        })?;
         tracing::debug!("successfully parsed tls 1.3 transcript");
 
         // 6b. Send the prover's per-record `(inner_type, content_len)` framing
@@ -393,8 +402,51 @@ impl ProxyProver {
                 server_write_mac_key: refs.server_write_mac_key13,
             },
             tls_transcript,
+            tls12_handshake_transcript: None,
+            tls13_handshake_transcript,
+            tls13_handshake_raw: Some(tls13_handshake_raw),
+            tls13_handshake_secrets: Some(HandshakeTrafficSecrets {
+                client: client_hs_traffic_secret,
+                server: server_hs_traffic_secret,
+            }),
         };
 
         Ok((self.ctx, self.vm, output))
+    }
+}
+
+fn ensure_negotiated_version(
+    negotiated: TlsVersion,
+    expected: TlsVersion,
+) -> Result<(), TlsnError> {
+    if negotiated != expected {
+        return Err(TlsnError::internal().with_msg(format!(
+            "server negotiated {negotiated:?} but {expected:?} was expected"
+        )));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ensure_negotiated_version;
+    use tlsn_core::connection::TlsVersion;
+
+    #[test]
+    fn negotiated_version_must_match_configured_version() {
+        assert!(ensure_negotiated_version(TlsVersion::V1_2, TlsVersion::V1_2).is_ok());
+        assert!(ensure_negotiated_version(TlsVersion::V1_3, TlsVersion::V1_3).is_ok());
+
+        let err = ensure_negotiated_version(TlsVersion::V1_2, TlsVersion::V1_3).unwrap_err();
+        assert!(
+            err.to_string()
+                .contains("server negotiated V1_2 but V1_3 was expected")
+        );
+
+        let err = ensure_negotiated_version(TlsVersion::V1_3, TlsVersion::V1_2).unwrap_err();
+        assert!(
+            err.to_string()
+                .contains("server negotiated V1_3 but V1_2 was expected")
+        );
     }
 }

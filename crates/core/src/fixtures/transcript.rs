@@ -78,6 +78,7 @@ impl TranscriptGenerator {
                 cf_hash: None,
                 session_hash: None,
                 sf_hash: None,
+                server_finished_transcript_hash: None,
             }),
         }
     }
@@ -190,5 +191,46 @@ fn aes_gcm_encrypt(
         typ: msg.typ,
         version: msg.version,
         payload: Payload::new(nonce_ct_mac),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::connection::CertBinding;
+
+    #[test]
+    fn transcript_fixture_contains_finished_and_app_records() {
+        let sent = vec![b'a'; RECORD_SIZE + 1];
+        let recv = vec![b'b'; 2];
+        let transcript = transcript_fixture(&sent, &recv);
+
+        assert_eq!(transcript.version(), crate::connection::TlsVersion::V1_2);
+        assert_eq!(transcript.sent().len(), 3);
+        assert_eq!(transcript.recv().len(), 2);
+        assert_eq!(transcript.sent()[0].typ, ContentType::Handshake);
+        assert_eq!(transcript.recv()[0].typ, ContentType::Handshake);
+        assert_eq!(transcript.sent()[1].typ, ContentType::ApplicationData);
+        assert_eq!(transcript.sent()[2].typ, ContentType::ApplicationData);
+        assert_eq!(transcript.recv()[1].typ, ContentType::ApplicationData);
+        assert_eq!(transcript.recv()[0].seq, 0);
+        assert!(matches!(
+            transcript.certificate_binding(),
+            CertBinding::V1_2(_)
+        ));
+
+        let plain = transcript.to_transcript().unwrap();
+        assert_eq!(plain.sent(), sent.as_slice());
+        assert_eq!(plain.received(), recv.as_slice());
+    }
+
+    #[test]
+    fn transcript_fixture_handles_empty_directions() {
+        let transcript = transcript_fixture(b"", b"");
+        assert_eq!(transcript.sent().len(), 1);
+        assert_eq!(transcript.recv().len(), 1);
+        let plain = transcript.to_transcript().unwrap();
+        assert!(plain.sent().is_empty());
+        assert!(plain.received().is_empty());
     }
 }

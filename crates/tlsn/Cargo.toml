@@ -72,6 +72,7 @@ web-time = { workspace = true }
 futures-timer = { workspace = true, features = ["wasm-bindgen"] }
 
 [dev-dependencies]
+bincode = { workspace = true }
 futures-rustls = { workspace = true }
 mpz-ideal-vm = { workspace = true }
 aes-gcm = { workspace = true }

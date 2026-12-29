@@ -90,6 +90,11 @@ pub(crate) trait TlsClient {
     /// Notifies the client that the write half of the transport has been
     /// closed.
     fn write_shutdown_complete(&mut self) {}
+    /// Returns `true` if this client uses MPC mode rather than proxy mode.
+    fn is_mpc(&self) -> bool {
+        false
+    }
+
     /// Returns the decryption state.
     fn decrypt(&self) -> Arc<DecryptState>;
 
@@ -120,5 +125,75 @@ impl DecryptState {
 
     pub(crate) fn is_decrypting(&self) -> bool {
         self.decrypt.load(Ordering::Acquire)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::task::Poll;
+
+    #[test]
+    fn decrypt_state_toggles() {
+        let state = DecryptState::new();
+        assert!(!state.is_decrypting());
+        state.enable_decryption(true);
+        assert!(state.is_decrypting());
+        state.enable_decryption(false);
+        assert!(!state.is_decrypting());
+    }
+
+    struct DummyClient;
+
+    impl TlsClient for DummyClient {
+        type Error = std::io::Error;
+
+        fn wants_read_tls(&self) -> bool {
+            false
+        }
+        fn wants_write_tls(&self) -> bool {
+            false
+        }
+        fn read_tls(&mut self, _buf: &[u8]) -> Result<usize, Self::Error> {
+            Ok(0)
+        }
+        fn write_tls(&mut self, _buf: &mut [u8]) -> Result<usize, Self::Error> {
+            Ok(0)
+        }
+        fn wants_read(&self) -> bool {
+            true
+        }
+        fn wants_write(&self) -> bool {
+            false
+        }
+        fn read(&mut self, _buf: &mut [u8]) -> Result<usize, Self::Error> {
+            Ok(0)
+        }
+        fn write(&mut self, _buf: &[u8]) -> Result<usize, Self::Error> {
+            Ok(0)
+        }
+        fn client_close(&mut self) {}
+        fn server_close(&mut self) {}
+        fn decrypt(&self) -> Arc<DecryptState> {
+            Arc::new(DecryptState::new())
+        }
+        fn poll(
+            &mut self,
+            _cx: &mut std::task::Context,
+        ) -> Poll<Result<(Context, ProverZk, TlsOutput), Self::Error>> {
+            Poll::Pending
+        }
+    }
+
+    #[test]
+    fn tls_client_defaults_are_proxy_oriented() {
+        let mut client = DummyClient;
+        assert!(!client.is_mpc());
+        assert!(!client.received_close_notify());
+        assert!(!client.is_handshaking());
+        assert!(!client.incoming_finished());
+        assert!(!client.wants_write_shutdown());
+        assert!(client.has_pending_plaintext());
+        client.write_shutdown_complete();
     }
 }

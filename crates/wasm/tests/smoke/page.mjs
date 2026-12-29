@@ -1,7 +1,12 @@
 // Browser-side smoke assertions. Loaded by smoke.mjs through the local server
 // and executed in the context of the built package.
 
-import init, { Prover, Verifier, compute_reveal } from "./tlsn_wasm.js";
+import init, {
+    Prover,
+    Verifier,
+    compute_reveal,
+    compute_reveal_with_server_identity,
+} from "./tlsn_wasm.js";
 
 function proverConfig() {
     return {
@@ -82,7 +87,13 @@ const result = { ok: false, checks: {}, error: null };
         const recv = new TextEncoder().encode(
             "HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n",
         );
-        result.checks.computeReveal = compute_reveal(sent, recv, []) != null;
+        const reveal = compute_reveal(sent, recv, []);
+        result.checks.computeReveal = reveal != null;
+        result.checks.computeRevealRevealsIdentityByDefault = reveal?.reveal?.server_identity === true;
+
+        const hidden = compute_reveal_with_server_identity(sent, recv, [], false);
+        result.checks.computeRevealHidesIdentity =
+            hidden?.reveal?.server_identity === false;
 
         result.ok = true;
     } catch (err) {
