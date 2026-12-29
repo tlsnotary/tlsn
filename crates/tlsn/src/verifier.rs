@@ -8,8 +8,9 @@ pub use tlsn_core::{VerifierOutput, webpki::ServerCertVerifier};
 
 use crate::{
     Error, Mpc, PROXY_STREAM_PREFIX, Proxy, Result,
-    deps::{VerifierDeps, VerifierMpcDeps, VerifierProxyDeps},
+    deps::{VerifierDeps, VerifierMpcDeps, VerifierProxyDeps, VerifierZk},
     future::{Aux, poll_with},
+    keys::TlsKeys,
     msg::{ProveRequestMsg, ProxyFinished, Response, TlsCommitRequestMsg},
     proxy::InspectReader,
     session::SessionClosure,
@@ -18,6 +19,7 @@ use crate::{
 };
 use futures::{
     AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, FutureExt,
+    channel::oneshot,
     future::{Either, select},
 };
 use mpz_common::Context;
@@ -700,6 +702,16 @@ impl Verifier<state::Committed> {
     }
 }
 
+enum AcceptOutcome {
+    Accepted {
+        output: Box<VerifierOutput>,
+        vm: Box<VerifierZk>,
+        keys: TlsKeys,
+        tls_transcript: Box<VerifierTranscript>,
+    },
+    Rejected(Error),
+}
+
 impl Verifier<state::Verify> {
     /// Returns the proving request.
     pub fn request(&self) -> &ProveRequest {
@@ -721,48 +733,123 @@ impl Verifier<state::Verify> {
             transcript,
         } = self.state;
 
-        if let Some(msg) = prove_request_rejection(
+        let policy_rejection = prove_request_rejection(
             request.server_identity(),
             identity.is_some(),
             tls_transcript.supports_hidden_server_identity(),
-        ) {
-            ctx.io_mut()
-                .send(Response::err(Some(msg)))
-                .await
-                .map_err(|e| {
-                    Error::io()
-                        .with_msg("verification failed to send rejection")
-                        .with_source(e)
-                })?;
-            return Err(Error::config().with_msg(msg));
-        }
-
-        ctx.io_mut().send(Response::ok()).await.map_err(|e| {
-            Error::io()
-                .with_msg("verification failed to send acceptance")
-                .with_source(e)
-        })?;
-
-        let cert_verifier = ServerCertVerifier::new(self.config.root_store()).map_err(|e| {
-            Error::config()
-                .with_msg("failed to create certificate verifier")
-                .with_source(e)
-        })?;
-
+        );
         let hidden_identity_supported = tls_transcript.supports_hidden_server_identity();
-        let (verified_transcript, server_name) =
-            tls_transcript.verify_server_identity(identity, &cert_verifier)?;
+        let root_store = self.config.root_store().clone();
+        let (result_tx, result_rx) = oneshot::channel::<Result<(), String>>();
 
-        let output = verify::verify(
-            &mut ctx,
-            &mut vm,
-            &keys,
-            verified_transcript.records(),
-            request,
-            transcript,
-            server_name,
-        )
-        .await?;
+        // Keep the verifier's lanes aligned with the prover: lane 0 verifies
+        // the identity disclosure and the proof, while lane 1 sends the
+        // response once the identity has been checked. Use `join` so a late
+        // verification error does not cancel the response lane before it has
+        // sent the response and stranded the prover.
+        let (outcome, response_result) = ctx
+            .join(
+                move |ctx| {
+                    Box::pin(async move {
+                        if let Some(msg) = policy_rejection {
+                            let _ = result_tx.send(Err(msg.to_string()));
+                            return Ok::<AcceptOutcome, Error>(AcceptOutcome::Rejected(
+                                Error::config().with_msg(msg),
+                            ));
+                        }
+
+                        let cert_verifier = match ServerCertVerifier::new(&root_store) {
+                            Ok(verifier) => verifier,
+                            Err(e) => {
+                                let err = Error::config()
+                                    .with_msg("failed to create certificate verifier")
+                                    .with_source(e);
+                                let _ = result_tx.send(Err(err.to_string()));
+                                return Ok::<AcceptOutcome, Error>(AcceptOutcome::Rejected(err));
+                            }
+                        };
+
+                        let (verified_transcript, server_name) = match tls_transcript
+                            .verify_server_identity(identity, &cert_verifier)
+                        {
+                            Ok(result) => result,
+                            Err(err) => {
+                                let _ = result_tx.send(Err(err.to_string()));
+                                return Ok::<AcceptOutcome, Error>(AcceptOutcome::Rejected(err));
+                            }
+                        };
+
+                        let _ = result_tx.send(Ok(()));
+
+                        let output = verify::verify(
+                            ctx,
+                            &mut vm,
+                            &keys,
+                            verified_transcript.records(),
+                            request,
+                            transcript,
+                            server_name,
+                        )
+                        .await?;
+
+                        let tls_transcript = VerifierTranscript::from_verified(
+                            verified_transcript,
+                            hidden_identity_supported,
+                        );
+
+                        Ok::<AcceptOutcome, Error>(AcceptOutcome::Accepted {
+                            output: Box::new(output),
+                            vm: Box::new(vm),
+                            keys,
+                            tls_transcript: Box::new(tls_transcript),
+                        })
+                    })
+                },
+                move |ctx| {
+                    Box::pin(async move {
+                        let result = result_rx.await.map_err(|_| {
+                            Error::internal()
+                                .with_msg("verification identity task dropped without a result")
+                        })?;
+                        match result {
+                            Ok(()) => ctx.io_mut().send(Response::ok()).await.map_err(|e| {
+                                Error::io()
+                                    .with_msg("verification failed to send acceptance")
+                                    .with_source(e)
+                            }),
+                            Err(msg) => {
+                                ctx.io_mut()
+                                    .send(Response::err(Some(msg)))
+                                    .await
+                                    .map_err(|e| {
+                                        Error::io()
+                                            .with_msg("verification failed to send rejection")
+                                            .with_source(e)
+                                    })
+                            }
+                        }
+                    })
+                },
+            )
+            .await
+            .map_err(|e| {
+                Error::internal()
+                    .with_msg("verification failed during parallel verification")
+                    .with_source(e)
+            })?;
+
+        response_result?;
+        let outcome = outcome?;
+
+        let (output, vm, keys, tls_transcript) = match outcome {
+            AcceptOutcome::Accepted {
+                output,
+                vm,
+                keys,
+                tls_transcript,
+            } => (*output, *vm, keys, *tls_transcript),
+            AcceptOutcome::Rejected(err) => return Err(err),
+        };
 
         Ok((
             output,
@@ -775,10 +862,7 @@ impl Verifier<state::Verify> {
                 state: state::Committed {
                     vm,
                     keys,
-                    tls_transcript: VerifierTranscript::from_verified(
-                        verified_transcript,
-                        hidden_identity_supported,
-                    ),
+                    tls_transcript,
                 },
             },
         ))
@@ -796,12 +880,28 @@ impl Verifier<state::Verify> {
             tls_transcript,
             ..
         } = self.state;
+        let msg = msg.map(str::to_owned);
 
-        ctx.io_mut().send(Response::err(msg)).await.map_err(|e| {
-            Error::io()
-                .with_msg("verification failed to send rejection")
+        // Match the prover's fork layout even though this branch only sends a
+        // rejection response.
+        ctx.try_join(
+            move |_ctx| Box::pin(async move { Ok::<(), Error>(()) }),
+            move |ctx| {
+                Box::pin(async move {
+                    ctx.io_mut().send(Response::err(msg)).await.map_err(|e| {
+                        Error::io()
+                            .with_msg("verification failed to send rejection")
+                            .with_source(e)
+                    })
+                })
+            },
+        )
+        .await
+        .map_err(|e| {
+            Error::internal()
+                .with_msg("verification failed while sending rejection")
                 .with_source(e)
-        })?;
+        })??;
 
         Ok(Verifier {
             config: self.config,

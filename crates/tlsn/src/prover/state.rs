@@ -1,6 +1,6 @@
 //! TLS prover states.
 
-use std::marker::PhantomData;
+use std::{marker::PhantomData, sync::Arc};
 
 use futures_plex::DuplexStream;
 use mpz_common::Context;
@@ -85,7 +85,7 @@ opaque_debug::implement!(Connected<S>);
 
 /// State after the TLS transcript has been committed.
 pub struct Committed {
-    pub(crate) vm: ProverZk,
+    pub(crate) vm: Arc<tokio::sync::Mutex<ProverZk>>,
     pub(crate) mpc: bool,
     pub(crate) server_name: ServerName,
     pub(crate) keys: TlsKeys,
