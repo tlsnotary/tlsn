@@ -105,7 +105,29 @@ pub async fn bind_with_versions_and_client_auth<
     socket: T,
     versions: &[&'static SupportedProtocolVersion],
 ) -> anyhow::Result<()> {
-    bind_with_versions_and_kx_group_and_client_auth(socket, versions, None, true).await
+    bind_with_versions_and_kx_group_and_client_auth_with_cert(
+        socket,
+        versions,
+        None,
+        true,
+        SERVER_CERT_DER,
+        SERVER_KEY_DER,
+    )
+    .await
+}
+
+/// Bind the server with the given protocol versions and a custom PKCS#8
+/// private key and certificate.
+pub async fn bind_with_versions_and_cert<T: AsyncRead + AsyncWrite + Send + Unpin + 'static>(
+    socket: T,
+    versions: &[&'static SupportedProtocolVersion],
+    cert_der: &[u8],
+    key_der: &[u8],
+) -> anyhow::Result<()> {
+    bind_with_versions_and_kx_group_and_client_auth_with_cert(
+        socket, versions, None, false, cert_der, key_der,
+    )
+    .await
 }
 
 async fn bind_with_versions_and_kx_group<T: AsyncRead + AsyncWrite + Send + Unpin + 'static>(
@@ -124,8 +146,29 @@ async fn bind_with_versions_and_kx_group_and_client_auth<
     kx_group: Option<NamedGroup>,
     client_auth: bool,
 ) -> anyhow::Result<()> {
-    let key = PrivateKeyDer::Pkcs8(SERVER_KEY_DER.into());
-    let cert = CertificateDer::from(SERVER_CERT_DER);
+    bind_with_versions_and_kx_group_and_client_auth_with_cert(
+        socket,
+        versions,
+        kx_group,
+        client_auth,
+        SERVER_CERT_DER,
+        SERVER_KEY_DER,
+    )
+    .await
+}
+
+async fn bind_with_versions_and_kx_group_and_client_auth_with_cert<
+    T: AsyncRead + AsyncWrite + Send + Unpin + 'static,
+>(
+    socket: T,
+    versions: &[&'static SupportedProtocolVersion],
+    kx_group: Option<NamedGroup>,
+    client_auth: bool,
+    cert_der: &[u8],
+    key_der: &[u8],
+) -> anyhow::Result<()> {
+    let key = PrivateKeyDer::Pkcs8(key_der.to_vec().into());
+    let cert = CertificateDer::from(cert_der.to_vec());
 
     let builder = match kx_group {
         Some(kx_group) => {
