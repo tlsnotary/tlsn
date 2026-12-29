@@ -9,6 +9,7 @@ use tlsn_core::{
     transcript::{
         ContentType, Direction, Record, TlsTranscript, Transcript, TranscriptCommitment,
         TranscriptSecret,
+        hash::{PlaintextHash, PlaintextHashSecret},
     },
 };
 
@@ -25,6 +26,7 @@ pub(crate) async fn prove<T: Vm<Binary> + Send + Sync>(
     transcript: &Transcript,
     tls_transcript: &TlsTranscript,
     config: &ProveConfig,
+    prepared: &[(PlaintextHash, PlaintextHashSecret)],
 ) -> Result<ProverOutput> {
     let mut output = ProverOutput {
         transcript_commitments: Vec::default(),
@@ -83,6 +85,7 @@ pub(crate) async fn prove<T: Vm<Binary> + Send + Sync>(
                 commit_config
                     .iter_hash()
                     .map(|((dir, idx), alg)| (*dir, idx.clone(), *alg)),
+                prepared,
             )
             .map_err(|e| {
                 Error::internal()
@@ -106,6 +109,12 @@ pub(crate) async fn prove<T: Vm<Binary> + Send + Sync>(
                 .with_msg("proving failed during hash commitment finalization")
                 .with_source(e)
         })?;
+        if prepared
+            .iter()
+            .any(|(hash, _)| !hash_commitments.contains(hash))
+        {
+            return Err(Error::internal().with_msg("proven hash differs from the prepared one"));
+        }
         for (commitment, secret) in hash_commitments.into_iter().zip(hash_secrets) {
             output
                 .transcript_commitments
