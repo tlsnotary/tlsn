@@ -485,13 +485,18 @@ pub enum SignatureAlgorithm {
 impl SignatureAlgorithm {
     pub fn from_alg(alg: &dyn pki_types::SignatureVerificationAlgorithm) -> Self {
         let id = alg.signature_alg_id();
-        if id == webpki::ring::ECDSA_P256_SHA256.signature_alg_id() {
+        // The ECDSA signature algorithm names the hash alone; the curve is in
+        // the public key's.
+        let is = |other: &dyn pki_types::SignatureVerificationAlgorithm| {
+            id == other.signature_alg_id() && alg.public_key_alg_id() == other.public_key_alg_id()
+        };
+        if is(webpki::ring::ECDSA_P256_SHA256) {
             SignatureAlgorithm::ECDSA_NISTP256_SHA256
-        } else if id == webpki::ring::ECDSA_P256_SHA384.signature_alg_id() {
+        } else if is(webpki::ring::ECDSA_P256_SHA384) {
             SignatureAlgorithm::ECDSA_NISTP256_SHA384
-        } else if id == webpki::ring::ECDSA_P384_SHA256.signature_alg_id() {
+        } else if is(webpki::ring::ECDSA_P384_SHA256) {
             SignatureAlgorithm::ECDSA_NISTP384_SHA256
-        } else if id == webpki::ring::ECDSA_P384_SHA384.signature_alg_id() {
+        } else if is(webpki::ring::ECDSA_P384_SHA384) {
             SignatureAlgorithm::ECDSA_NISTP384_SHA384
         } else if id == webpki::ring::ED25519.signature_alg_id() {
             SignatureAlgorithm::ED25519
@@ -650,5 +655,99 @@ mod tests {
             format!("{:?}", ServerCertVerified::assertion()),
             "ServerCertVerified(())"
         );
+    }
+
+    #[test]
+    fn signature_algorithm_from_alg() {
+        use SignatureAlgorithm as Label;
+        use webpki::ring as alg;
+
+        let rows = [
+            (alg::ECDSA_P256_SHA256, Label::ECDSA_NISTP256_SHA256),
+            (alg::ECDSA_P256_SHA384, Label::ECDSA_NISTP256_SHA384),
+            (alg::ECDSA_P384_SHA256, Label::ECDSA_NISTP384_SHA256),
+            (alg::ECDSA_P384_SHA384, Label::ECDSA_NISTP384_SHA384),
+            (alg::ED25519, Label::ED25519),
+            (
+                alg::RSA_PKCS1_2048_8192_SHA256,
+                Label::RSA_PKCS1_2048_8192_SHA256,
+            ),
+            (
+                alg::RSA_PKCS1_2048_8192_SHA384,
+                Label::RSA_PKCS1_2048_8192_SHA384,
+            ),
+            (
+                alg::RSA_PKCS1_2048_8192_SHA512,
+                Label::RSA_PKCS1_2048_8192_SHA512,
+            ),
+            (
+                alg::RSA_PSS_2048_8192_SHA256_LEGACY_KEY,
+                Label::RSA_PSS_2048_8192_SHA256_LEGACY_KEY,
+            ),
+            (
+                alg::RSA_PSS_2048_8192_SHA384_LEGACY_KEY,
+                Label::RSA_PSS_2048_8192_SHA384_LEGACY_KEY,
+            ),
+            (
+                alg::RSA_PSS_2048_8192_SHA512_LEGACY_KEY,
+                Label::RSA_PSS_2048_8192_SHA512_LEGACY_KEY,
+            ),
+        ];
+        let wrong: Vec<_> = rows
+            .into_iter()
+            .map(|(alg, label)| (SignatureAlgorithm::from_alg(alg), label))
+            .filter(|(got, label)| got != label)
+            .collect();
+        assert!(wrong.is_empty(), "(got, expected): {wrong:?}");
+    }
+
+    #[test]
+    fn verify_sig_determine_alg_ecdsa_curve_hash_combinations() {
+        // Fixtures were generated from testdata/nistp{256,384}key.pkcs8.der:
+        //
+        //   openssl req -new -x509 -key <key> -keyform DER -sha256 \
+        //       -days 36500 -subj /CN=test-ecdsa-<curve> ...
+        //   openssl dgst -sha{256,384} -sign <key> -keyform DER ...
+        //
+        // for the message below. This exercises the full TLS 1.2 verification
+        // path, where the scheme identifies the hash and the certificate key
+        // identifies the curve.
+        const MESSAGE: &[u8] = b"tlsn signature algorithm test";
+
+        let p256_cert = Certificate(include_bytes!("../testdata/ecdsa-p256-cert.der").to_vec());
+        let p384_cert = Certificate(include_bytes!("../testdata/ecdsa-p384-cert.der").to_vec());
+
+        let rows = [
+            (
+                &p256_cert,
+                SignatureScheme::ECDSA_NISTP256_SHA256,
+                &include_bytes!("../testdata/ecdsa-p256-sha256.sig")[..],
+                SignatureAlgorithm::ECDSA_NISTP256_SHA256,
+            ),
+            (
+                &p256_cert,
+                SignatureScheme::ECDSA_NISTP384_SHA384,
+                &include_bytes!("../testdata/ecdsa-p256-sha384.sig")[..],
+                SignatureAlgorithm::ECDSA_NISTP256_SHA384,
+            ),
+            (
+                &p384_cert,
+                SignatureScheme::ECDSA_NISTP256_SHA256,
+                &include_bytes!("../testdata/ecdsa-p384-sha256.sig")[..],
+                SignatureAlgorithm::ECDSA_NISTP384_SHA256,
+            ),
+            (
+                &p384_cert,
+                SignatureScheme::ECDSA_NISTP384_SHA384,
+                &include_bytes!("../testdata/ecdsa-p384-sha384.sig")[..],
+                SignatureAlgorithm::ECDSA_NISTP384_SHA384,
+            ),
+        ];
+
+        for (cert, scheme, sig, expected) in rows {
+            let dss = DigitallySignedStruct::new(scheme, sig.to_vec());
+            let got = verify_sig_determine_alg(cert, MESSAGE, &dss).unwrap();
+            assert_eq!(got, expected, "scheme {scheme:?}");
+        }
     }
 }

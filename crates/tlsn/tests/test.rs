@@ -22,8 +22,11 @@ use tlsn::{
 };
 use tlsn_server_fixture::{
     SupportedProtocolVersion, TLS12_ONLY, TLS13_ONLY, bind_with_kx_group, bind_with_versions,
+    bind_with_versions_and_cert,
 };
-use tlsn_server_fixture_certs::CA_CERT_DER;
+use tlsn_server_fixture_certs::{
+    CA_CERT_DER, SERVER_ECDSA_P384_CERT_DER, SERVER_ECDSA_P384_KEY_DER,
+};
 use tokio_util::compat::TokioAsyncReadCompatExt;
 use tracing::{info, warn};
 
@@ -235,10 +238,36 @@ async fn test_mpc_tls13_online() {
     test_mpc_tls13_with_curves(Curves::default(), None, NetworkSetting::Latency, false).await;
 }
 
+/// TLS 1.2 with a P-384 ECDSA server certificate.
+///
+/// The server signature scheme only names the hash, so the curve must be
+/// determined from the certificate key. This covers the full prover/verifier
+/// path that previously mislabeled P-384 signatures as P-256.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore]
+async fn test_mpc_tls12_ecdsa_p384_server_cert() {
+    test_mpc_tls12_with_curves_and_server(
+        Curve::P256.into(),
+        None,
+        true,
+        Some((SERVER_ECDSA_P384_CERT_DER, SERVER_ECDSA_P384_KEY_DER)),
+    )
+    .await;
+}
+
 async fn test_mpc_tls12_with_curves(
     curves: Curves,
     server_kx_group: Option<NamedGroup>,
     defer_decryption: bool,
+) {
+    test_mpc_tls12_with_curves_and_server(curves, server_kx_group, defer_decryption, None).await;
+}
+
+async fn test_mpc_tls12_with_curves_and_server(
+    curves: Curves,
+    server_kx_group: Option<NamedGroup>,
+    defer_decryption: bool,
+    server_cert: Option<(&'static [u8], &'static [u8])>,
 ) {
     match tracing_subscriber::fmt::try_init() {
         Ok(_) => info!("set up tracing subscriber"),
@@ -291,7 +320,15 @@ async fn test_mpc_tls12_with_curves(
     tokio::spawn(session_v_driver);
 
     let (client_socket, server_socket) = tokio::io::duplex(2 << 16);
-    let server_task = tokio::spawn(bind_with_kx_group(server_socket.compat(), server_kx_group));
+    let server_task = tokio::spawn(async move {
+        match server_cert {
+            Some((cert_der, key_der)) => {
+                bind_with_versions_and_cert(server_socket.compat(), TLS12_ONLY, cert_der, key_der)
+                    .await
+            }
+            None => bind_with_kx_group(server_socket.compat(), server_kx_group).await,
+        }
+    });
 
     let prover_fut = async {
         let prover = run_prover_mpc(config, prover, client_socket, false).await;
