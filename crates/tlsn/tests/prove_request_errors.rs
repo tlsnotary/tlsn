@@ -103,8 +103,10 @@ async fn run_prover_action(
     server_socket: Option<tokio::io::DuplexStream>,
 ) -> Result<(), tlsn::Error> {
     let mut prover = match mode {
-        Mode::Mpc => utils::run_prover_mpc(mpc_config(), prover, server_socket.unwrap()).await,
-        Mode::Proxy => utils::run_prover_proxy(proxy_config(), prover).await,
+        Mode::Mpc => {
+            utils::run_prover_mpc(mpc_config(), prover, server_socket.unwrap(), false).await
+        }
+        Mode::Proxy => utils::run_prover_proxy(proxy_config(), prover, false).await,
     };
 
     let result = match case {
