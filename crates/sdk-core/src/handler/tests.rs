@@ -18,6 +18,21 @@ Content-Length: 52\r\n\
 \r\n\
 {\"screen_name\": \"alice\", \"verified\": true, \"id\": 42}";
 
+// An opaque (non-JSON) body declared application/json, as some encrypted APIs
+// send.
+const OPAQUE_JSON_REQUEST: &[u8] = b"POST /x HTTP/1.1\r\n\
+host: a.example\r\n\
+content-type: application/json\r\n\
+content-length: 4\r\n\
+\r\n\
+QUJD";
+
+const OPAQUE_JSON_RESPONSE: &[u8] = b"HTTP/1.1 200 OK\r\n\
+content-type: application/json\r\n\
+content-length: 4\r\n\
+\r\n\
+NOPE";
+
 /// Helper: run compute_reveal with a single handler.
 fn reveal_one(handler: Handler) -> super::ComputeRevealOutput {
     compute_reveal(REQUEST, RESPONSE, &[handler]).expect("compute_reveal failed")
@@ -668,4 +683,153 @@ fn test_compute_reveal_server_identity_defaults_and_can_be_hidden() {
 
     let revealed = compute_reveal_with_server_identity(REQUEST, RESPONSE, &[], true).unwrap();
     assert!(revealed.reveal.server_identity);
+}
+
+#[test]
+fn all_handlers_do_not_require_parseable_http() {
+    // An opaque (non-JSON) body declared application/json, as some encrypted
+    // APIs send.
+    let sent = b"POST /x HTTP/1.1\r\nhost: a.example\r\ncontent-type: application/json\r\ncookie: Authorization=hdr.pay.SIG\r\ncontent-length: 4\r\n\r\nQUJD";
+    let recv = b"HTTP/1.1 200 OK\r\ncontent-length: 2\r\n\r\nPK";
+    let handlers: Vec<Handler> = serde_json::from_value(serde_json::json!([
+        { "type": "SENT", "part": "ALL", "action": { "kind": "REVEAL" }, "params": { "type": "regex", "regex": "\\A[^\\r\\n]*" } },
+        { "type": "SENT", "part": "ALL", "action": { "kind": "REVEAL" }, "params": { "type": "regex", "regex": "(?s)\\r\\n\\r\\n.*\\z" } },
+        { "type": "RECV", "part": "ALL", "action": { "kind": "REVEAL" } }
+    ]))
+    .unwrap();
+    let out = compute_reveal(sent, recv, &handlers).unwrap();
+    assert_eq!(out.reveal.sent, vec![0..16, sent.len() - 8..sent.len()]);
+    assert_eq!(out.reveal.recv, vec![0..recv.len()]);
+
+    // A structural handler still parses, and still rejects the non-JSON body.
+    let body_handler: Vec<Handler> = serde_json::from_value(serde_json::json!([
+        { "type": "SENT", "part": "BODY", "action": { "kind": "REVEAL" } }
+    ]))
+    .unwrap();
+    assert!(compute_reveal(sent, recv, &body_handler).is_err());
+}
+
+#[test]
+fn all_request_with_structural_response_only_parses_response() {
+    let handlers = vec![
+        Handler {
+            handler_type: HandlerType::Sent,
+            part: HandlerPart::All,
+            action: HandlerAction::Reveal,
+            params: None,
+        },
+        Handler {
+            handler_type: HandlerType::Recv,
+            part: HandlerPart::Body,
+            action: HandlerAction::Reveal,
+            params: Some(HandlerParams {
+                content_type: Some("json".to_string()),
+                path: Some("screen_name".to_string()),
+                ..Default::default()
+            }),
+        },
+    ];
+
+    let output = compute_reveal(OPAQUE_JSON_REQUEST, RESPONSE, &handlers).unwrap();
+    assert_eq!(output.reveal.sent, vec![0..OPAQUE_JSON_REQUEST.len()]);
+
+    let bytes = extract_bytes(RESPONSE, &output.reveal.recv);
+    let combined: Vec<u8> = bytes.into_iter().flatten().copied().collect();
+    let text = String::from_utf8_lossy(&combined);
+    assert!(text.contains("screen_name"));
+    assert!(text.contains("alice"));
+}
+
+#[test]
+fn structural_response_is_still_parsed_when_request_all_is_skipped() {
+    let handlers = vec![
+        Handler {
+            handler_type: HandlerType::Sent,
+            part: HandlerPart::All,
+            action: HandlerAction::Reveal,
+            params: None,
+        },
+        Handler {
+            handler_type: HandlerType::Recv,
+            part: HandlerPart::Body,
+            action: HandlerAction::Reveal,
+            params: Some(HandlerParams {
+                content_type: Some("json".to_string()),
+                ..Default::default()
+            }),
+        },
+    ];
+
+    let err = compute_reveal(OPAQUE_JSON_REQUEST, OPAQUE_JSON_RESPONSE, &handlers).unwrap_err();
+    assert!(
+        err.to_string().contains("failed to parse HTTP response"),
+        "unexpected error: {err}"
+    );
+}
+
+#[test]
+fn structural_handler_in_same_direction_still_requires_parse() {
+    let handlers = vec![
+        Handler {
+            handler_type: HandlerType::Sent,
+            part: HandlerPart::All,
+            action: HandlerAction::Reveal,
+            params: None,
+        },
+        Handler {
+            handler_type: HandlerType::Sent,
+            part: HandlerPart::Body,
+            action: HandlerAction::Reveal,
+            params: None,
+        },
+    ];
+
+    let err = compute_reveal(OPAQUE_JSON_REQUEST, RESPONSE, &handlers).unwrap_err();
+    assert!(
+        err.to_string().contains("failed to parse HTTP request"),
+        "unexpected error: {err}"
+    );
+}
+
+#[test]
+fn all_handlers_skip_parsing_malformed_http() {
+    let raw = b"not an HTTP message at all\x00\x01";
+    let handlers = vec![
+        Handler {
+            handler_type: HandlerType::Sent,
+            part: HandlerPart::All,
+            action: HandlerAction::Reveal,
+            params: None,
+        },
+        Handler {
+            handler_type: HandlerType::Recv,
+            part: HandlerPart::All,
+            action: HandlerAction::Reveal,
+            params: None,
+        },
+    ];
+
+    let output = compute_reveal(raw, raw, &handlers).unwrap();
+    assert_eq!(output.reveal.sent, vec![0..raw.len()]);
+    assert_eq!(output.reveal.recv, vec![0..raw.len()]);
+}
+
+#[test]
+fn all_handlers_skip_parsing_with_hidden_server_identity() {
+    let output = compute_reveal_with_server_identity(
+        OPAQUE_JSON_REQUEST,
+        OPAQUE_JSON_RESPONSE,
+        &[Handler {
+            handler_type: HandlerType::Sent,
+            part: HandlerPart::All,
+            action: HandlerAction::Reveal,
+            params: None,
+        }],
+        false,
+    )
+    .unwrap();
+
+    assert!(!output.reveal.server_identity);
+    assert_eq!(output.reveal.sent, vec![0..OPAQUE_JSON_REQUEST.len()]);
+    assert!(output.reveal.recv.is_empty());
 }
