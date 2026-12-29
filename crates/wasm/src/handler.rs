@@ -66,7 +66,7 @@ fn serialize_output(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use js_sys::Array;
+    use tlsn_sdk_core::{Handler, HandlerAction, HandlerPart, HandlerType};
     use wasm_bindgen_test::wasm_bindgen_test;
 
     fn js_message(err: JsError) -> String {
@@ -79,7 +79,16 @@ mod tests {
 
     #[wasm_bindgen_test]
     fn compute_reveal_error_message_reaches_javascript() {
-        let err = compute_reveal(b"not http", b"not http", Array::new().into())
+        // A non-`All` handler requires HTTP parsing, which fails on malformed
+        // transcripts.
+        let handlers = vec![Handler {
+            handler_type: HandlerType::Sent,
+            part: HandlerPart::StartLine,
+            action: HandlerAction::Reveal,
+            params: None,
+        }];
+        let handlers = serde_wasm_bindgen::to_value(&handlers).unwrap();
+        let err = compute_reveal(b"not http", b"not http", handlers)
             .expect_err("invalid transcripts should fail");
 
         let message = js_message(err);
