@@ -665,6 +665,13 @@ mod tests {
             .await
             .unwrap_err();
         assert!(err.to_string().contains("committed state"));
+        let err = prover
+            .prepare_commitments(&crate::types::Commit {
+                sent: vec![],
+                recv: vec![],
+            })
+            .unwrap_err();
+        assert!(err.to_string().contains("committed state"));
         let err = match prover.finish().await {
             Err(err) => err,
             Ok(_) => panic!("finish should fail before reveal"),
@@ -675,6 +682,86 @@ mod tests {
             .await
             .unwrap_err();
         assert!(err.to_string().contains("commit accepted proxy state"));
+    }
+
+    #[test]
+    fn build_commit_config_preserves_order_deduplicates_and_validates_ranges() {
+        use crate::types::{Commit, CommitRange, HashAlgorithm};
+
+        let transcript = tlsn_core::transcript::Transcript::new(vec![0u8; 16], vec![0u8; 12]);
+        let commit = Commit {
+            sent: vec![
+                CommitRange {
+                    start: 2,
+                    end: 6,
+                    algorithm: HashAlgorithm::Sha256,
+                },
+                CommitRange {
+                    start: 0,
+                    end: 2,
+                    algorithm: HashAlgorithm::Blake3,
+                },
+                // Duplicate of the first commitment is emitted only once.
+                CommitRange {
+                    start: 2,
+                    end: 6,
+                    algorithm: HashAlgorithm::Sha256,
+                },
+            ],
+            recv: vec![CommitRange {
+                start: 4,
+                end: 8,
+                algorithm: HashAlgorithm::Keccak256,
+            }],
+        };
+
+        let config = build_commit_config(&transcript, &commit).unwrap();
+        let hashes = config
+            .iter_hash()
+            .map(|((direction, idx), alg)| (*direction, idx.clone(), *alg))
+            .collect::<Vec<_>>();
+        assert_eq!(hashes.len(), 3);
+        assert_eq!(
+            hashes[0],
+            (
+                Direction::Sent,
+                rangeset::set::RangeSet::from(2..6),
+                tlsn_core::hash::HashAlgId::SHA256,
+            )
+        );
+        assert_eq!(
+            hashes[1],
+            (
+                Direction::Sent,
+                rangeset::set::RangeSet::from(0..2),
+                tlsn_core::hash::HashAlgId::BLAKE3,
+            )
+        );
+        assert_eq!(
+            hashes[2],
+            (
+                Direction::Received,
+                rangeset::set::RangeSet::from(4..8),
+                tlsn_core::hash::HashAlgId::KECCAK256,
+            )
+        );
+
+        let empty = Commit {
+            sent: vec![],
+            recv: vec![],
+        };
+        assert!(!build_commit_config(&transcript, &empty).unwrap().has_hash());
+
+        let out_of_bounds = Commit {
+            sent: vec![CommitRange {
+                start: 0,
+                end: 17,
+                algorithm: HashAlgorithm::Sha256,
+            }],
+            recv: vec![],
+        };
+        let err = build_commit_config(&transcript, &out_of_bounds).unwrap_err();
+        assert_eq!(err.kind(), ErrorKind::Config);
     }
 
     #[test]

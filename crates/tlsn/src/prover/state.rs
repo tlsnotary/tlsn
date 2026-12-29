@@ -98,8 +98,8 @@ pub struct Committed {
     pub(crate) tls13_handshake_raw: Option<mpc_tls::Tls13HandshakeRaw>,
     pub(crate) tls13_handshake_secrets: Option<mpc_tls::HandshakeTrafficSecrets>,
     pub(crate) transcript: Transcript,
-    /// Openings handed out before proving, which the next proof must use.
-    pub(crate) prepared: Vec<(PlaintextHash, PlaintextHashSecret)>,
+    /// Openings handed out before proving, if any, which the next proof must use.
+    pub(crate) prepared: Option<Vec<(PlaintextHash, PlaintextHashSecret)>>,
 }
 
 opaque_debug::implement!(Committed);

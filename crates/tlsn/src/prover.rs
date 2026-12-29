@@ -558,7 +558,7 @@ where
                 tls13_handshake_raw,
                 tls13_handshake_secrets,
                 transcript,
-                prepared: Vec::new(),
+                prepared: None,
             },
         };
 
@@ -902,12 +902,12 @@ impl Prover<state::Committed> {
             ..
         } = &mut self.state;
 
-        if !prepared.is_empty() {
+        if prepared.is_some() {
             return Err(Error::config().with_msg("commitments were already prepared"));
         }
 
         let provider = HashProvider::default();
-        *prepared = config
+        let openings: Vec<(PlaintextHash, PlaintextHashSecret)> = config
             .iter_hash()
             .map(|((direction, idx), alg)| {
                 let hasher = provider
@@ -934,7 +934,9 @@ impl Prover<state::Committed> {
             })
             .collect::<Result<_>>()?;
 
-        Ok(prepared.clone())
+        *prepared = Some(openings.clone());
+
+        Ok(openings)
     }
 
     /// Proves information to the verifier.
@@ -1003,14 +1005,18 @@ impl Prover<state::Committed> {
             validate_server_identity_config(wire_config.server_identity(), *mpc)?;
         }
 
-        for (_, secret) in prepared.iter() {
-            let is_configured = config.transcript_commit().is_some_and(|commit| {
-                commit.iter_hash().any(|((direction, idx), alg)| {
-                    (direction, idx, alg) == (&secret.direction, &secret.idx, &secret.alg)
-                })
-            });
-            if !is_configured {
-                return Err(Error::config().with_msg("a prepared commitment is not being proven"));
+        if let Some(prepared) = prepared.as_ref() {
+            for (_, secret) in prepared.iter() {
+                let is_configured = config.transcript_commit().is_some_and(|commit| {
+                    commit.iter_hash().any(|((direction, idx), alg)| {
+                        (direction, idx, alg) == (&secret.direction, &secret.idx, &secret.alg)
+                    })
+                });
+                if !is_configured {
+                    return Err(
+                        Error::config().with_msg("a prepared commitment is not being proven")
+                    );
+                }
             }
         }
 
@@ -1089,7 +1095,7 @@ impl Prover<state::Committed> {
         let transcript = transcript.clone();
         let tls_transcript = tls_transcript.clone();
         let config = config.clone();
-        let prepared = prepared.clone();
+        let prepared = prepared.clone().unwrap_or_default();
 
         let (output, ()) = ctx
             .try_join(
@@ -1134,7 +1140,7 @@ impl Prover<state::Committed> {
                     .with_source(e)
             })??;
 
-        self.state.prepared.clear();
+        self.state.prepared = None;
 
         Ok(output)
     }

@@ -67,9 +67,14 @@ async fn prover_core(provider: &IoProvider) {
             end: sent_len,
             algorithm: HashAlgorithm::Sha256,
         }],
-        recv: vec![],
+        recv: vec![CommitRange {
+            start: 0,
+            end: recv_len,
+            algorithm: HashAlgorithm::Sha256,
+        }],
     };
     let prepared = prover.prepare_commitments(&commit).unwrap();
+    assert!(prover.prepare_commitments(&commit).is_err());
 
     let output = prover
         .reveal(
@@ -82,8 +87,11 @@ async fn prover_core(provider: &IoProvider) {
         .await
         .unwrap();
     assert_eq!(output.sent.len(), 1);
+    assert_eq!(output.recv.len(), 1);
     assert_eq!(output.sent[0].hash, prepared.sent[0].hash);
     assert_eq!(output.sent[0].blinder, prepared.sent[0].blinder);
+    assert_eq!(output.recv[0].hash, prepared.recv[0].hash);
+    assert_eq!(output.recv[0].blinder, prepared.recv[0].blinder);
 
     assert!(prover.is_complete());
 
@@ -173,13 +181,14 @@ async fn prover_wasm(provider: &IoProvider) {
 
     let commit_value = serde_json::json!({
         "sent": [{ "start": 0, "end": transcript.sent.len(), "algorithm": "SHA256" }],
-        "recv": [],
+        "recv": [{ "start": 0, "end": transcript.recv.len(), "algorithm": "SHA256" }],
     });
     let commit: Ts<Commit> = Ts::new_unchecked(JsValue::from_serde(&commit_value).unwrap());
     let openings = |output: Ts<RevealOutput>| -> serde_json::Value {
         JsValue::from(output).into_serde().unwrap()
     };
     let prepared = openings(prover.prepare_commitments(commit.clone()).unwrap());
+    assert!(prover.prepare_commitments(commit.clone()).is_err());
 
     let output = prover
         .reveal(
@@ -195,6 +204,7 @@ async fn prover_wasm(provider: &IoProvider) {
         .await
         .unwrap();
     assert_eq!(prepared["sent"].as_array().unwrap().len(), 1);
+    assert_eq!(prepared["recv"].as_array().unwrap().len(), 1);
     assert_eq!(openings(output), prepared);
     prover.finish().await.unwrap();
 
