@@ -309,17 +309,39 @@ impl<'a> TlsTranscriptBuilder<'a> {
                 "missing EncryptedExtensions in server flight",
             ));
         }
-        if msgs.iter().any(|m| {
-            matches!(
-                m.payload,
-                HandshakePayload::CertificateRequest(_)
-                    | HandshakePayload::CertificateRequestTLS13(_)
-            )
+        let certificate_request_context = match msgs.iter().find_map(|m| match &m.payload {
+            HandshakePayload::CertificateRequestTLS13(req) => Some(req),
+            _ => None,
         }) {
-            return Err(TlsTranscriptError::validation(
-                "TLS 1.3 client authentication (CertificateRequest) is not supported",
-            ));
-        }
+            Some(req) => {
+                let count = msgs
+                    .iter()
+                    .filter(|m| matches!(m.payload, HandshakePayload::CertificateRequestTLS13(_)))
+                    .count();
+                if count != 1 {
+                    return Err(TlsTranscriptError::validation(
+                        "duplicate CertificateRequest in server handshake flight",
+                    ));
+                }
+                if !req.context.0.is_empty() {
+                    return Err(TlsTranscriptError::validation(
+                        "TLS 1.3 handshake CertificateRequest context must be empty",
+                    ));
+                }
+                Some(req.context.0.clone())
+            }
+            None => {
+                if msgs
+                    .iter()
+                    .any(|m| matches!(m.payload, HandshakePayload::CertificateRequest(_)))
+                {
+                    return Err(TlsTranscriptError::validation(
+                        "TLS 1.3 server sent a TLS 1.2 CertificateRequest",
+                    ));
+                }
+                None
+            }
+        };
         let cert_entries = msgs
             .iter()
             .find_map(|m| match &m.payload {
@@ -387,36 +409,117 @@ impl<'a> TlsTranscriptBuilder<'a> {
             ));
         }
 
-        // 6. Decrypt and verify the client Finished (client auth is rejected,
-        // so the client transcript ends at the server Finished, i.e. h3).
+        // 6. Decrypt the client handshake-epoch records with `c_hs` and
+        // reassemble the client flight. Without client auth this is only
+        // Finished; when the server requested client authentication it is
+        // Certificate, an optional CertificateVerify (absent for an empty
+        // Certificate), and Finished.
         let (c_key, c_iv) = traffic_keys(c_hs);
-        let client_fin_idx = skip_ccs(sent_records, sent_hs_end);
-        let client_fin_record = sent_records
-            .get(client_fin_idx)
-            .ok_or_else(|| TlsTranscriptError::parse("missing client Finished record"))?;
-        let (inner_type, client_fin_content) =
-            decrypt_record(&c_key, &c_iv, 0, &client_fin_record.payload.0)?;
-        if inner_type != HANDSHAKE_INNER_TYPE {
+        let mut client_stream = Vec::new();
+        let mut client_seq = 0u64;
+        let mut sent_idx = skip_ccs(sent_records, sent_hs_end);
+        let mut client_scan = 0usize;
+        loop {
+            let record = sent_records.get(sent_idx).ok_or_else(|| {
+                TlsTranscriptError::parse("client handshake flight ended before Finished")
+            })?;
+            let (inner_type, content) =
+                decrypt_record(&c_key, &c_iv, client_seq, &record.payload.0)?;
+            if inner_type != HANDSHAKE_INNER_TYPE {
+                return Err(TlsTranscriptError::validation(format!(
+                    "unexpected inner content type {inner_type} in client handshake flight",
+                )));
+            }
+            client_stream.extend_from_slice(&content);
+            client_seq += 1;
+            sent_idx += 1;
+            if handshake_flight_complete(&client_stream, &mut client_scan) {
+                break;
+            }
+        }
+        let sent_app_start = sent_idx;
+
+        let mut reader = Reader::init(&client_stream);
+        let mut client_msgs = Vec::new();
+        while reader.any_left() {
+            let msg = HandshakeMessagePayload::read_version(&mut reader, ProtocolVersion::TLSv1_3)
+                .ok_or_else(|| {
+                    TlsTranscriptError::parse("failed to parse client handshake message")
+                })?;
+            client_msgs.push(msg);
+        }
+        let client_infos = scan_handshake_messages(&client_stream)?;
+        if client_infos.last().map(|m| m.typ) != Some(HandshakeType::Finished) {
             return Err(TlsTranscriptError::validation(
-                "client Finished record is not a handshake message",
+                "trailing handshake data after client Finished",
             ));
         }
-        let mut reader = Reader::init(&client_fin_content);
-        let client_fin =
-            HandshakeMessagePayload::read_version(&mut reader, ProtocolVersion::TLSv1_3)
-                .ok_or_else(|| TlsTranscriptError::parse("failed to parse client Finished"))?;
-        let HandshakePayload::Finished(client_vd) = &client_fin.payload else {
-            return Err(TlsTranscriptError::validation(
-                "expected client Finished message",
-            ));
+        let client_finished_vd = match client_msgs.last().map(|m| &m.payload) {
+            Some(HandshakePayload::Finished(vd)) => vd,
+            _ => {
+                return Err(TlsTranscriptError::validation(
+                    "expected client Finished message",
+                ));
+            }
         };
-        let expected_cf = verify_data(&finished_key(c_hs), &h3);
-        if client_vd.0.as_slice() != expected_cf.as_slice() {
+
+        let client_finished_hash = if let Some(context) = certificate_request_context {
+            let Some(HandshakePayload::CertificateTLS13(client_cert)) =
+                client_msgs.first().map(|m| &m.payload)
+            else {
+                return Err(TlsTranscriptError::parse(
+                    "expected client Certificate after CertificateRequest",
+                ));
+            };
+            if client_cert.context.0 != context {
+                return Err(TlsTranscriptError::validation(
+                    "client Certificate context does not match CertificateRequest",
+                ));
+            }
+
+            let mut cert_verify_idx = None;
+            if !client_cert.entries.is_empty() {
+                match client_msgs.get(1).map(|m| &m.payload) {
+                    Some(HandshakePayload::CertificateVerify(_)) => cert_verify_idx = Some(1),
+                    _ => {
+                        return Err(TlsTranscriptError::parse(
+                            "expected client CertificateVerify after non-empty client Certificate",
+                        ));
+                    }
+                }
+            }
+            let expected_messages = if cert_verify_idx.is_some() { 3 } else { 2 };
+            if client_msgs.len() != expected_messages {
+                return Err(TlsTranscriptError::validation(
+                    "unexpected message in client handshake flight",
+                ));
+            }
+
+            let client_auth_end = match cert_verify_idx {
+                Some(idx) => client_infos[idx].end,
+                None => client_infos[0].end,
+            };
+            sha256_concat(&[
+                &ch_bytes,
+                &sh_bytes,
+                &server_stream[..finished_end],
+                &client_stream[..client_auth_end],
+            ])
+        } else {
+            if client_msgs.len() != 1 {
+                return Err(TlsTranscriptError::validation(
+                    "unexpected client handshake message without CertificateRequest",
+                ));
+            }
+            h3
+        };
+
+        let expected_cf = verify_data(&finished_key(c_hs), &client_finished_hash);
+        if client_finished_vd.0.as_slice() != expected_cf.as_slice() {
             return Err(TlsTranscriptError::crypto(
                 "client Finished verify_data mismatch",
             ));
         }
-        let sent_app_start = client_fin_idx + 1;
 
         // 7. Build the certificate binding, chain and signature.
         let certs: Vec<CertificateDer> = cert_entries
@@ -652,7 +755,9 @@ mod tests {
     use super::super::common::parse_raw_records;
     use super::super::peek_tls_version_and_sh_hash;
     use super::*;
-    use crate::connection::TlsVersion;
+    use crate::{
+        connection::TlsVersion, tls13::Tls13HandshakeEvidence, transcript::seal_record_inner,
+    };
 
     const SENT: &[u8] = include_bytes!("../../fixtures/tls_sent.bin");
     const RECV: &[u8] = include_bytes!("../../fixtures/tls_recv.bin");
@@ -670,6 +775,155 @@ mod tests {
     // RFC 8448's 1024-bit, SAN-less cert is rejected by webpki — so it is not
     // exercised here.
     use super::super::super::tls13_crypto::rfc8448;
+    use tls_core::{
+        key::Certificate,
+        msgs::{
+            base::{Payload, PayloadU8},
+            codec::Codec,
+            handshake::{
+                CertReqExtension, CertificateEntry, CertificatePayloadTLS13,
+                CertificateRequestPayloadTLS13, DigitallySignedStruct,
+            },
+        },
+    };
+
+    /// Builds a synthetic TLS 1.3 handshake wire transcript with or without
+    /// client authentication.
+    struct SyntheticWire {
+        tls_sent: Vec<u8>,
+        tls_recv: Vec<u8>,
+        c_hs: [u8; 32],
+        s_hs: [u8; 32],
+        server_cert: Vec<u8>,
+        cv_transcript_hash: [u8; 32],
+        sh_hash: [u8; 32],
+        sf_hash: [u8; 32],
+    }
+
+    fn handshake_message(typ: HandshakeType, payload: HandshakePayload) -> Vec<u8> {
+        HandshakeMessagePayload { typ, payload }.get_encoding()
+    }
+
+    fn synthetic_tls13_wire(
+        with_certificate_request: bool,
+        client_cert_nonempty: bool,
+    ) -> SyntheticWire {
+        let ch_bytes = rfc8448::hex(rfc8448::CLIENT_HELLO_MSG);
+        let sh_bytes = rfc8448::hex(rfc8448::SERVER_HELLO_MSG);
+        let c_hs = [0x11; 32];
+        let s_hs = [0x22; 32];
+
+        let mut server_stream = Vec::new();
+        server_stream.extend_from_slice(&handshake_message(
+            HandshakeType::EncryptedExtensions,
+            HandshakePayload::EncryptedExtensions(Vec::new()),
+        ));
+        if with_certificate_request {
+            server_stream.extend_from_slice(&handshake_message(
+                HandshakeType::CertificateRequest,
+                HandshakePayload::CertificateRequestTLS13(CertificateRequestPayloadTLS13 {
+                    context: PayloadU8::new(Vec::new()),
+                    extensions: vec![CertReqExtension::SignatureAlgorithms(vec![
+                        SignatureScheme::RSA_PSS_SHA256,
+                    ])],
+                }),
+            ));
+        }
+
+        let server_cert = vec![0x30, 0x82, 0x01, 0x00];
+        let server_cert_msg = handshake_message(
+            HandshakeType::Certificate,
+            HandshakePayload::CertificateTLS13(CertificatePayloadTLS13 {
+                context: PayloadU8::new(Vec::new()),
+                entries: vec![CertificateEntry::new(Certificate(server_cert.clone()))],
+            }),
+        );
+        server_stream.extend_from_slice(&server_cert_msg);
+        let cv_transcript_hash = sha256_concat(&[&ch_bytes, &sh_bytes, &server_stream]);
+
+        server_stream.extend_from_slice(&handshake_message(
+            HandshakeType::CertificateVerify,
+            HandshakePayload::CertificateVerify(DigitallySignedStruct::new(
+                SignatureScheme::RSA_PSS_SHA256,
+                vec![0xaa; 8],
+            )),
+        ));
+        let sf_input_hash = sha256_concat(&[&ch_bytes, &sh_bytes, &server_stream]);
+        let server_finished = verify_data(&finished_key(&s_hs), &sf_input_hash);
+        server_stream.extend_from_slice(&handshake_message(
+            HandshakeType::Finished,
+            HandshakePayload::Finished(Payload::new(server_finished.to_vec())),
+        ));
+        let sf_hash = sha256_concat(&[&ch_bytes, &sh_bytes, &server_stream]);
+        let sh_hash = sha256_concat(&[&ch_bytes, &sh_bytes]);
+
+        let (s_key, s_iv) = traffic_keys(&s_hs);
+        let mut server_inner = server_stream.clone();
+        server_inner.push(HANDSHAKE_INNER_TYPE);
+        let server_record =
+            rfc8448::record(0x17, &seal_record_inner(&s_key, &s_iv, 0, &server_inner));
+
+        let mut client_messages = Vec::new();
+        let client_finished_hash = if with_certificate_request {
+            let entries = if client_cert_nonempty {
+                vec![CertificateEntry::new(Certificate(vec![0xcc; 4]))]
+            } else {
+                Vec::new()
+            };
+            client_messages.push(handshake_message(
+                HandshakeType::Certificate,
+                HandshakePayload::CertificateTLS13(CertificatePayloadTLS13 {
+                    context: PayloadU8::new(Vec::new()),
+                    entries,
+                }),
+            ));
+            if client_cert_nonempty {
+                client_messages.push(handshake_message(
+                    HandshakeType::CertificateVerify,
+                    HandshakePayload::CertificateVerify(DigitallySignedStruct::new(
+                        SignatureScheme::RSA_PSS_SHA256,
+                        vec![0xbb; 8],
+                    )),
+                ));
+            }
+            sha256_concat(&[
+                &ch_bytes,
+                &sh_bytes,
+                &server_stream,
+                &client_messages.concat(),
+            ])
+        } else {
+            sf_hash
+        };
+        let client_finished = verify_data(&finished_key(&c_hs), &client_finished_hash);
+        client_messages.push(handshake_message(
+            HandshakeType::Finished,
+            HandshakePayload::Finished(Payload::new(client_finished.to_vec())),
+        ));
+
+        let (c_key, c_iv) = traffic_keys(&c_hs);
+        let mut tls_sent = rfc8448::record(0x16, &ch_bytes);
+        for (seq, message) in client_messages.iter().enumerate() {
+            let mut inner = message.clone();
+            inner.push(HANDSHAKE_INNER_TYPE);
+            let body = seal_record_inner(&c_key, &c_iv, seq as u64, &inner);
+            tls_sent.extend_from_slice(&rfc8448::record(0x17, &body));
+        }
+
+        let mut tls_recv = rfc8448::record(0x16, &sh_bytes);
+        tls_recv.extend_from_slice(&server_record);
+
+        SyntheticWire {
+            tls_sent,
+            tls_recv,
+            c_hs,
+            s_hs,
+            server_cert,
+            cv_transcript_hash,
+            sh_hash,
+            sf_hash,
+        }
+    }
 
     /// Synthetic RFC 8448 wire transcript plus the disclosed handshake secrets.
     struct Rfc8448Wire {
@@ -774,6 +1028,209 @@ mod tests {
         let expected_sent: Vec<u8> = (0u8..=0x31).collect();
         assert_eq!(app.sent(), expected_sent.as_slice());
         assert!(app.received().is_empty());
+    }
+
+    #[test]
+    fn test_tls13_client_auth_with_certificate() {
+        let w = synthetic_tls13_wire(true, true);
+        let (transcript, handshake_transcript, handshake_raw) = TlsTranscript::builder()
+            .time(0)
+            .tls_sent(&w.tls_sent)
+            .tls_recv(&w.tls_recv)
+            .handshake_secrets(w.c_hs, w.s_hs)
+            .tls13_app_secrets([0x33; 32], [0x44; 32])
+            .build_with_tls13_evidence()
+            .unwrap();
+
+        assert_eq!(transcript.version(), TlsVersion::V1_3);
+        assert_eq!(transcript.server_cert_chain().unwrap()[0].0, w.server_cert);
+        let CertBinding::V1_3(binding) = transcript.certificate_binding() else {
+            panic!("expected TLS 1.3 certificate binding");
+        };
+        assert_eq!(binding.cv_transcript_hash, w.cv_transcript_hash);
+        assert_eq!(binding.sig_scheme, SignatureScheme13::RsaPssRsaeSha256);
+        assert_eq!(transcript.tls13_sh_hash(), Some(w.sh_hash));
+        assert_eq!(transcript.tls13_sf_hash(), Some(w.sf_hash));
+        assert_eq!(
+            handshake_transcript.unwrap().server_finished_hash(),
+            w.sf_hash
+        );
+
+        // The disclosed raw handshake retains the full client flight,
+        // including the client Certificate and CertificateVerify, for the
+        // presentation verifier to open later.
+        let raw = handshake_raw.unwrap();
+        assert_eq!(raw.sent(), w.tls_sent.as_slice());
+        let binding =
+            crate::tls13::Tls13KeyExchangeBinding::from_raw(raw.sent(), raw.server_hello())
+                .unwrap();
+        Tls13HandshakeEvidence {
+            time: 0,
+            sent: raw.sent(),
+            server_hello: raw.server_hello(),
+            flight: raw.flight(),
+            key_exchange_binding: &binding,
+            c_hs: w.c_hs,
+            s_hs: w.s_hs,
+            expected_sh_hash: w.sh_hash,
+            expected_sf_hash: w.sf_hash,
+            expected_flight_commitment: raw.flight_commitment(),
+            records_sent: &[],
+            records_recv: &[],
+        }
+        .verify()
+        .unwrap();
+    }
+
+    #[test]
+    fn test_tls13_client_auth_accepts_empty_client_certificate() {
+        let w = synthetic_tls13_wire(true, false);
+        let transcript = TlsTranscript::builder()
+            .time(0)
+            .tls_sent(&w.tls_sent)
+            .tls_recv(&w.tls_recv)
+            .handshake_secrets(w.c_hs, w.s_hs)
+            .tls13_app_secrets([0x33; 32], [0x44; 32])
+            .build()
+            .unwrap();
+        assert_eq!(transcript.version(), TlsVersion::V1_3);
+    }
+
+    #[test]
+    fn test_tls13_client_auth_rejects_missing_client_certificate() {
+        let w = synthetic_tls13_wire(true, true);
+        let records = parse_raw_records(&w.tls_sent).unwrap();
+        assert_eq!(records.len(), 4); // ClientHello + Certificate + CV + Finished
+        let (c_key, c_iv) = traffic_keys(&w.c_hs);
+
+        // Drop the client Certificate, re-sealing the remaining CV and
+        // Finished records at sequence numbers 0 and 1 so they decrypt.
+        let cv_inner = decrypt_record_inner(&c_key, &c_iv, 1, &records[2].payload.0).unwrap();
+        let fin_inner = decrypt_record_inner(&c_key, &c_iv, 2, &records[3].payload.0).unwrap();
+        let mut stripped = records[0].clone().encode();
+        stripped.extend_from_slice(&rfc8448::record(
+            0x17,
+            &seal_record_inner(&c_key, &c_iv, 0, &cv_inner),
+        ));
+        stripped.extend_from_slice(&rfc8448::record(
+            0x17,
+            &seal_record_inner(&c_key, &c_iv, 1, &fin_inner),
+        ));
+
+        let err = TlsTranscript::builder()
+            .time(0)
+            .tls_sent(&stripped)
+            .tls_recv(&w.tls_recv)
+            .handshake_secrets(w.c_hs, w.s_hs)
+            .tls13_app_secrets([0x33; 32], [0x44; 32])
+            .build()
+            .unwrap_err();
+        assert!(
+            err.to_string().contains("expected client Certificate"),
+            "unexpected error: {err}"
+        );
+    }
+
+    #[test]
+    fn test_tls13_client_auth_rejects_wrong_client_finished_hash() {
+        // Rebuild a client auth wire whose client Finished is computed over h3
+        // (ignoring the client auth messages), which must be rejected.
+        use tls_core::msgs::handshake::CertificateRequestPayloadTLS13;
+        let ch_bytes = rfc8448::hex(rfc8448::CLIENT_HELLO_MSG);
+        let sh_bytes = rfc8448::hex(rfc8448::SERVER_HELLO_MSG);
+        let c_hs = [0x11; 32];
+        let s_hs = [0x22; 32];
+        let (s_key, s_iv) = traffic_keys(&s_hs);
+        let mut server_stream = Vec::new();
+        server_stream.extend_from_slice(&handshake_message(
+            HandshakeType::EncryptedExtensions,
+            HandshakePayload::EncryptedExtensions(Vec::new()),
+        ));
+        server_stream.extend_from_slice(&handshake_message(
+            HandshakeType::CertificateRequest,
+            HandshakePayload::CertificateRequestTLS13(CertificateRequestPayloadTLS13 {
+                context: PayloadU8::new(Vec::new()),
+                extensions: vec![CertReqExtension::SignatureAlgorithms(vec![
+                    SignatureScheme::RSA_PSS_SHA256,
+                ])],
+            }),
+        ));
+        server_stream.extend_from_slice(&handshake_message(
+            HandshakeType::Certificate,
+            HandshakePayload::CertificateTLS13(CertificatePayloadTLS13 {
+                context: PayloadU8::new(Vec::new()),
+                entries: vec![CertificateEntry::new(Certificate(vec![1, 2, 3]))],
+            }),
+        ));
+        server_stream.extend_from_slice(&handshake_message(
+            HandshakeType::CertificateVerify,
+            HandshakePayload::CertificateVerify(DigitallySignedStruct::new(
+                SignatureScheme::RSA_PSS_SHA256,
+                vec![0xaa; 8],
+            )),
+        ));
+        let sf_input_hash = sha256_concat(&[&ch_bytes, &sh_bytes, &server_stream]);
+        server_stream.extend_from_slice(&handshake_message(
+            HandshakeType::Finished,
+            HandshakePayload::Finished(Payload::new(
+                verify_data(&finished_key(&s_hs), &sf_input_hash).to_vec(),
+            )),
+        ));
+        let h3 = sha256_concat(&[&ch_bytes, &sh_bytes, &server_stream]);
+
+        let mut client_records = Vec::new();
+        let (c_key, c_iv) = traffic_keys(&c_hs);
+        let mut seq = 0u64;
+        let mut push = |message: Vec<u8>| {
+            let mut inner = message;
+            inner.push(HANDSHAKE_INNER_TYPE);
+            let body = seal_record_inner(&c_key, &c_iv, seq, &inner);
+            seq += 1;
+            client_records.extend_from_slice(&rfc8448::record(0x17, &body));
+        };
+        push(handshake_message(
+            HandshakeType::Certificate,
+            HandshakePayload::CertificateTLS13(CertificatePayloadTLS13 {
+                context: PayloadU8::new(Vec::new()),
+                entries: vec![CertificateEntry::new(Certificate(vec![1, 2, 3]))],
+            }),
+        ));
+        push(handshake_message(
+            HandshakeType::CertificateVerify,
+            HandshakePayload::CertificateVerify(DigitallySignedStruct::new(
+                SignatureScheme::RSA_PSS_SHA256,
+                vec![0xbb; 8],
+            )),
+        ));
+        push(handshake_message(
+            HandshakeType::Finished,
+            HandshakePayload::Finished(Payload::new(
+                verify_data(&finished_key(&c_hs), &h3).to_vec(),
+            )),
+        ));
+
+        let mut tls_sent = rfc8448::record(0x16, &ch_bytes);
+        tls_sent.extend_from_slice(&client_records);
+        let mut server_inner = server_stream;
+        server_inner.push(HANDSHAKE_INNER_TYPE);
+        let server_record =
+            rfc8448::record(0x17, &seal_record_inner(&s_key, &s_iv, 0, &server_inner));
+        let mut tls_recv = rfc8448::record(0x16, &sh_bytes);
+        tls_recv.extend_from_slice(&server_record);
+
+        let err = TlsTranscript::builder()
+            .time(0)
+            .tls_sent(&tls_sent)
+            .tls_recv(&tls_recv)
+            .handshake_secrets(c_hs, s_hs)
+            .tls13_app_secrets([0x33; 32], [0x44; 32])
+            .build()
+            .unwrap_err();
+        assert!(
+            err.to_string()
+                .contains("client Finished verify_data mismatch"),
+            "unexpected error: {err}"
+        );
     }
 
     #[test]
