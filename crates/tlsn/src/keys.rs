@@ -12,6 +12,7 @@ use crate::{tag::TagKeyIv, transcript_internal::auth::CipherParams};
 /// §5.3), carried separately. The helpers below produce the per-direction
 /// inputs the record proofs consume ([`TagKeyIv`], [`CipherParams`]), so
 /// callers never branch on the version.
+#[derive(Clone)]
 pub(crate) enum TlsKeys {
     V1_2(SessionKeys),
     V1_3 {

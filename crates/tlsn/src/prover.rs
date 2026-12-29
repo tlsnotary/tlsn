@@ -543,7 +543,7 @@ where
             mux_handle: self.mux_handle,
             closure: self.closure,
             state: state::Committed {
-                vm,
+                vm: Arc::new(tokio::sync::Mutex::new(vm)),
                 mpc,
                 server_name: self.state.server_name,
                 keys,
@@ -878,6 +878,42 @@ impl Prover<state::Committed> {
     /// * `config` - The disclosure configuration.
     #[instrument(parent = &self.span, level = "info", skip_all, err)]
     pub async fn prove(&mut self, config: &ProveConfig) -> Result<ProverOutput> {
+        self.prove_inner(config, config, true, false).await
+    }
+
+    /// Sends the wire request from `wire_config` while proving `config`.
+    ///
+    /// Test-only hook used by integration tests to send malformed requests or
+    /// deliberately mismatched proofs.
+    #[cfg(tlsn_insecure)]
+    #[doc(hidden)]
+    pub async fn prove_with_wire_config(
+        &mut self,
+        config: &ProveConfig,
+        wire_config: &ProveConfig,
+    ) -> Result<ProverOutput> {
+        self.prove_inner(config, wire_config, false, false).await
+    }
+
+    /// Sends a partial transcript with no authenticated ranges.
+    ///
+    /// Test-only hook for exercising verifier-side transcript validation.
+    #[cfg(tlsn_insecure)]
+    #[doc(hidden)]
+    pub async fn prove_with_unauthenticated_transcript(
+        &mut self,
+        config: &ProveConfig,
+    ) -> Result<ProverOutput> {
+        self.prove_inner(config, config, false, true).await
+    }
+
+    async fn prove_inner(
+        &mut self,
+        config: &ProveConfig,
+        wire_config: &ProveConfig,
+        validate: bool,
+        tamper_transcript: bool,
+    ) -> Result<ProverOutput> {
         let ctx = self
             .ctx
             .as_mut()
@@ -893,11 +929,13 @@ impl Prover<state::Committed> {
             transcript,
             mpc,
             ..
-        } = &mut self.state;
+        } = &self.state;
 
-        validate_server_identity_config(config.server_identity(), *mpc)?;
+        if validate {
+            validate_server_identity_config(wire_config.server_identity(), *mpc)?;
+        }
 
-        let identity = if config.server_identity() {
+        let identity = if wire_config.server_identity() {
             let handshake = HandshakeData {
                 certs: tls_transcript
                     .server_cert_chain()
@@ -940,12 +978,19 @@ impl Prover<state::Committed> {
             None
         };
 
-        let partial_transcript = config
-            .reveal()
-            .map(|(sent, recv)| transcript.to_partial(sent.clone(), recv.clone()));
+        let partial_transcript = wire_config.reveal().map(|(sent, recv)| {
+            if tamper_transcript {
+                tlsn_core::transcript::PartialTranscript::new(
+                    transcript.sent().len(),
+                    transcript.received().len(),
+                )
+            } else {
+                transcript.to_partial(sent.clone(), recv.clone())
+            }
+        });
 
         let msg = ProveRequestMsg {
-            request: config.to_request(),
+            request: wire_config.to_request(),
             identity,
             transcript: partial_transcript,
         };
@@ -955,22 +1000,51 @@ impl Prover<state::Committed> {
                 .with_msg("failed to send prove configuration")
                 .with_source(e)
         })?;
-        ctx.io_mut()
-            .expect_next::<Response>()
+
+        // Fork into two lanes so the proof can start while the verifier checks
+        // the server identity and responds. The verifier forks the same lanes
+        // in the same order: lane 0 carries the proof protocol and lane 1
+        // carries the response.
+        let vm = vm.clone();
+        let keys = keys.clone();
+        let transcript = transcript.clone();
+        let tls_transcript = tls_transcript.clone();
+        let config = config.clone();
+
+        let (output, ()) = ctx
+            .try_join(
+                move |ctx| {
+                    Box::pin(async move {
+                        let mut vm = vm.lock().await;
+                        prove::prove(ctx, &mut *vm, &keys, &transcript, &tls_transcript, &config)
+                            .await
+                    })
+                },
+                move |ctx| {
+                    Box::pin(async move {
+                        ctx.io_mut()
+                            .expect_next::<Response>()
+                            .await
+                            .map_err(|e| {
+                                Error::io()
+                                    .with_msg("failed to receive prove response from verifier")
+                                    .with_source(e)
+                            })?
+                            .result
+                            .map_err(|e| {
+                                Error::user()
+                                    .with_msg("proving rejected by verifier")
+                                    .with_source(e)
+                            })
+                    })
+                },
+            )
             .await
             .map_err(|e| {
-                Error::io()
-                    .with_msg("failed to receive prove response from verifier")
+                Error::internal()
+                    .with_msg("proving failed during parallel prove request")
                     .with_source(e)
-            })?
-            .result
-            .map_err(|e| {
-                Error::user()
-                    .with_msg("proving rejected by verifier")
-                    .with_source(e)
-            })?;
-
-        let output = prove::prove(ctx, vm, keys, transcript, tls_transcript, config).await?;
+            })??;
 
         Ok(output)
     }
