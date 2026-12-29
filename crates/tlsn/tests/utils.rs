@@ -12,7 +12,7 @@ use tlsn::{
     prover::Prover,
     transcript::{Direction, Transcript, TranscriptCommitConfig, TranscriptCommitmentKind},
     verifier::{Verifier, VerifierCommitStart},
-    webpki::{CertificateDer, RootCertStore},
+    webpki::{CertificateDer, PrivateKeyDer, RootCertStore},
 };
 use tlsn_core::{ProverOutput, VerifierOutput};
 
@@ -23,13 +23,29 @@ pub struct VerifierObservation {
     pub version: TlsVersion,
     pub cert_binding: CertBinding,
 }
-use tlsn_server_fixture_certs::{CA_CERT_DER, SERVER_DOMAIN};
+use tlsn_server_fixture_certs::{CA_CERT_DER, CLIENT_CERT_DER, CLIENT_KEY_DER, SERVER_DOMAIN};
 use tokio_util::compat::TokioAsyncReadCompatExt;
+
+fn tls_client_config(client_auth: bool) -> TlsClientConfig {
+    let mut builder = TlsClientConfig::builder()
+        .server_name(ServerName::Dns(SERVER_DOMAIN.try_into().unwrap()))
+        .root_store(RootCertStore {
+            roots: vec![CertificateDer(CA_CERT_DER.to_vec())],
+        });
+    if client_auth {
+        builder = builder.client_auth((
+            vec![CertificateDer(CLIENT_CERT_DER.to_vec())],
+            PrivateKeyDer(CLIENT_KEY_DER.to_vec()),
+        ));
+    }
+    builder.build().unwrap()
+}
 
 pub async fn run_prover_mpc<S>(
     config: MpcTlsConfig,
     prover: Prover,
     server_socket: S,
+    client_auth: bool,
 ) -> Prover<tlsn::prover::state::Committed>
 where
     S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Send + Unpin + 'static,
@@ -37,16 +53,7 @@ where
     let prover = prover.commit(config).await.unwrap();
 
     let (mut tls_connection, prover) = prover
-        .connect(
-            TlsClientConfig::builder()
-                .server_name(ServerName::Dns(SERVER_DOMAIN.try_into().unwrap()))
-                .root_store(RootCertStore {
-                    roots: vec![CertificateDer(CA_CERT_DER.to_vec())],
-                })
-                .build()
-                .unwrap(),
-            server_socket.compat(),
-        )
+        .connect(tls_client_config(client_auth), server_socket.compat())
         .unwrap();
     let prover_task = tokio::spawn(prover.into_future());
 
@@ -65,20 +72,11 @@ where
 pub async fn run_prover_proxy(
     config: ProxyTlsConfig,
     prover: Prover,
+    client_auth: bool,
 ) -> Prover<tlsn::prover::state::Committed> {
     let prover = prover.commit(config).await.unwrap();
 
-    let (mut tls_connection, prover) = prover
-        .connect(
-            TlsClientConfig::builder()
-                .server_name(ServerName::Dns(SERVER_DOMAIN.try_into().unwrap()))
-                .root_store(RootCertStore {
-                    roots: vec![CertificateDer(CA_CERT_DER.to_vec())],
-                })
-                .build()
-                .unwrap(),
-        )
-        .unwrap();
+    let (mut tls_connection, prover) = prover.connect(tls_client_config(client_auth)).unwrap();
     let prover_task = tokio::spawn(prover.into_future());
 
     tls_connection

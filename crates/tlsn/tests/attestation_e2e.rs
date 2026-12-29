@@ -31,7 +31,10 @@ use tlsn::{
     verifier::{ServerCertVerifier, Tls13DeferredEvidence, VerifierCommitStart, VerifierOutput},
     webpki::{CertificateDer, RootCertStore},
 };
-use tlsn_server_fixture::{SupportedProtocolVersion, TLS12_ONLY, TLS13_ONLY, bind_with_versions};
+use tlsn_server_fixture::{
+    SupportedProtocolVersion, TLS12_ONLY, TLS13_ONLY, bind_with_versions,
+    bind_with_versions_and_client_auth,
+};
 use tlsn_server_fixture_certs::{CA_CERT_DER, SERVER_DOMAIN};
 use tokio_util::compat::TokioAsyncReadCompatExt;
 
@@ -76,7 +79,7 @@ fn provider() -> CryptoProvider {
     provider
 }
 
-async fn run_attestation_presentation(mode: Mode, tls_version: TlsVersion) {
+async fn run_attestation_presentation(mode: Mode, tls_version: TlsVersion, client_auth: bool) {
     let provider = provider();
     let server_name = ServerName::Dns(SERVER_DOMAIN.try_into().unwrap());
     let server_versions: &'static [&'static SupportedProtocolVersion] = match tls_version {
@@ -124,7 +127,14 @@ async fn run_attestation_presentation(mode: Mode, tls_version: TlsVersion) {
     let session_v_task = tokio::spawn(session_v_driver);
 
     let (client_socket, server_socket) = tokio::io::duplex(2 << 16);
-    let server_task = tokio::spawn(bind_with_versions(server_socket.compat(), server_versions));
+    let server_task = if client_auth {
+        tokio::spawn(bind_with_versions_and_client_auth(
+            server_socket.compat(),
+            server_versions,
+        ))
+    } else {
+        tokio::spawn(bind_with_versions(server_socket.compat(), server_versions))
+    };
     let (prover_server_socket, verifier_server_socket) = match mode {
         Mode::Mpc => (Some(client_socket), None),
         Mode::Proxy => (None, Some(client_socket)),
@@ -132,9 +142,15 @@ async fn run_attestation_presentation(mode: Mode, tls_version: TlsVersion) {
 
     let prover_fut = async move {
         let mut prover = match mode {
-            Mode::Proxy => utils::run_prover_proxy(proxy_config, prover).await,
+            Mode::Proxy => utils::run_prover_proxy(proxy_config, prover, client_auth).await,
             Mode::Mpc => {
-                utils::run_prover_mpc(mpc_config, prover, prover_server_socket.unwrap()).await
+                utils::run_prover_mpc(
+                    mpc_config,
+                    prover,
+                    prover_server_socket.unwrap(),
+                    client_auth,
+                )
+                .await
             }
         };
 
@@ -259,6 +275,16 @@ async fn run_attestation_presentation(mode: Mode, tls_version: TlsVersion) {
         notary.connection_info.version, tls_version,
         "notary observed version mismatch in {mode:?}"
     );
+    if mode == Mode::Mpc && tls_version == TlsVersion::V1_3 {
+        // In hidden-identity MPC mode the notary must attest only the deferred
+        // handshake anchors. The raw handshake (including any client auth
+        // flight) is disclosed only to the presentation verifier.
+        assert!(
+            notary.tls_transcript.is_none(),
+            "notary must not obtain the raw TLS 1.3 handshake transcript"
+        );
+        assert!(notary.tls13_evidence.is_some());
+    }
     assert_eq!(
         notary.connection_info.transcript_length.sent as usize,
         prover.transcript.sent().len(),
@@ -418,20 +444,30 @@ async fn run_attestation_presentation(mode: Mode, tls_version: TlsVersion) {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn proxy_tls12_attestation_presentation() {
-    run_attestation_presentation(Mode::Proxy, TlsVersion::V1_2).await;
+    run_attestation_presentation(Mode::Proxy, TlsVersion::V1_2, false).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn proxy_tls13_attestation_presentation() {
-    run_attestation_presentation(Mode::Proxy, TlsVersion::V1_3).await;
+    run_attestation_presentation(Mode::Proxy, TlsVersion::V1_3, false).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn mpc_tls12_attestation_presentation() {
-    run_attestation_presentation(Mode::Mpc, TlsVersion::V1_2).await;
+    run_attestation_presentation(Mode::Mpc, TlsVersion::V1_2, false).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn mpc_tls13_attestation_presentation() {
-    run_attestation_presentation(Mode::Mpc, TlsVersion::V1_3).await;
+    run_attestation_presentation(Mode::Mpc, TlsVersion::V1_3, false).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn proxy_tls13_client_auth_attestation_presentation() {
+    run_attestation_presentation(Mode::Proxy, TlsVersion::V1_3, true).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn mpc_tls13_client_auth_attestation_presentation() {
+    run_attestation_presentation(Mode::Mpc, TlsVersion::V1_3, true).await;
 }

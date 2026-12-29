@@ -70,7 +70,7 @@ async fn run_proxy_e2e(
     let server_task = tokio::spawn(bind_with_versions(server_socket.compat(), server_versions));
 
     let prover_fut = async {
-        let prover = run_prover_proxy(config, prover).await;
+        let prover = run_prover_proxy(config, prover, false).await;
         finish_prover(prover).await
     };
 
@@ -288,7 +288,7 @@ async fn test_mpc_tls12_with_curves(
     let server_task = tokio::spawn(bind_with_kx_group(server_socket.compat(), server_kx_group));
 
     let prover_fut = async {
-        let prover = run_prover_mpc(config, prover, client_socket).await;
+        let prover = run_prover_mpc(config, prover, client_socket, false).await;
         finish_prover(prover).await
     };
 
@@ -378,7 +378,7 @@ async fn test_mpc_tls13_with_curves(
     };
 
     let prover_fut = async {
-        let prover = run_prover_mpc(config, prover, client_socket).await;
+        let prover = run_prover_mpc(config, prover, client_socket, false).await;
         finish_prover(prover).await
     };
 

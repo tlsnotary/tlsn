@@ -16,7 +16,8 @@ use futures_rustls::{
     TlsAcceptor,
     pki_types::{CertificateDer, PrivateKeyDer},
     rustls::{
-        NamedGroup, ServerConfig,
+        NamedGroup, RootCertStore, ServerConfig,
+        server::WebPkiClientVerifier,
         version::{TLS12, TLS13},
     },
 };
@@ -96,18 +97,36 @@ pub async fn bind_with_versions<T: AsyncRead + AsyncWrite + Send + Unpin + 'stat
     bind_with_versions_and_kx_group(socket, versions, None).await
 }
 
+/// Bind the server and require TLS-layer client authentication, pinning the
+/// offered TLS protocol versions.
+pub async fn bind_with_versions_and_client_auth<
+    T: AsyncRead + AsyncWrite + Send + Unpin + 'static,
+>(
+    socket: T,
+    versions: &[&'static SupportedProtocolVersion],
+) -> anyhow::Result<()> {
+    bind_with_versions_and_kx_group_and_client_auth(socket, versions, None, true).await
+}
+
 async fn bind_with_versions_and_kx_group<T: AsyncRead + AsyncWrite + Send + Unpin + 'static>(
     socket: T,
     versions: &[&'static SupportedProtocolVersion],
     kx_group: Option<NamedGroup>,
 ) -> anyhow::Result<()> {
+    bind_with_versions_and_kx_group_and_client_auth(socket, versions, kx_group, false).await
+}
+
+async fn bind_with_versions_and_kx_group_and_client_auth<
+    T: AsyncRead + AsyncWrite + Send + Unpin + 'static,
+>(
+    socket: T,
+    versions: &[&'static SupportedProtocolVersion],
+    kx_group: Option<NamedGroup>,
+    client_auth: bool,
+) -> anyhow::Result<()> {
     let key = PrivateKeyDer::Pkcs8(SERVER_KEY_DER.into());
     let cert = CertificateDer::from(SERVER_CERT_DER);
 
-    // No TLS-layer client authentication: an optional `WebPkiClientVerifier`
-    // makes a TLS 1.3 server emit a `CertificateRequest`, which tlsn proxy mode
-    // rejects in 1.3. No test presents a client certificate, so dropping it is
-    // behavior-preserving for the existing 1.2 callers.
     let builder = match kx_group {
         Some(kx_group) => {
             let mut provider = futures_rustls::rustls::crypto::ring::default_provider();
@@ -119,10 +138,22 @@ async fn bind_with_versions_and_kx_group<T: AsyncRead + AsyncWrite + Send + Unpi
         None => ServerConfig::builder_with_protocol_versions(versions),
     };
 
-    let config = builder
-        .with_no_client_auth()
-        .with_single_cert(vec![cert], key)
-        .unwrap();
+    let config = if client_auth {
+        let mut root_store = RootCertStore::empty();
+        root_store.add(CertificateDer::from(CA_CERT_DER)).unwrap();
+        let client_cert_verifier = WebPkiClientVerifier::builder(root_store.into())
+            .build()
+            .unwrap();
+        builder
+            .with_client_cert_verifier(client_cert_verifier)
+            .with_single_cert(vec![cert], key)
+            .unwrap()
+    } else {
+        builder
+            .with_no_client_auth()
+            .with_single_cert(vec![cert], key)
+            .unwrap()
+    };
 
     let acceptor = TlsAcceptor::from(Arc::new(config));
 
