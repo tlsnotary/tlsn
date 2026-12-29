@@ -1,0 +1,1 @@
+window.SIDEBAR_ITEMS = {"enum":["Tls13HandshakeVerificationError","Tls13IdentityVerificationError"],"struct":["Tls13HandshakeEvidence","Tls13HandshakeRaw","Tls13KeyExchangeBinding","VerifiedTls13Handshake","VerifiedTls13ServerIdentity"]};

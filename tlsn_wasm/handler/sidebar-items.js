@@ -1,1 +1,1 @@
-window.SIDEBAR_ITEMS = {"fn":["compute_reveal"]};
+window.SIDEBAR_ITEMS = {"fn":["compute_reveal","compute_reveal_with_server_identity"]};

@@ -1,0 +1,1 @@
+window.SIDEBAR_ITEMS = {"enum":["Tls12IdentityVerificationError"],"struct":["Tls12ServerIdentityEvidence","VerifiedTls12ServerIdentity"]};

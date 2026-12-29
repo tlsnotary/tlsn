@@ -1,1 +1,1 @@
-window.SIDEBAR_ITEMS = {"mod":["config","connection","fixtures","hash","merkle","transcript","webpki"],"struct":["ProverOutput","VerifierOutput"]};
+window.SIDEBAR_ITEMS = {"mod":["config","connection","fixtures","hash","merkle","tls12","tls13","transcript","webpki"],"struct":["ProverOutput","VerifierOutput"]};

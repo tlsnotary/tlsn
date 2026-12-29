@@ -1,1 +1,1 @@
-window.SIDEBAR_ITEMS = {"mod":["transcript"],"struct":["ConnectionFixture"]};
+window.SIDEBAR_ITEMS = {"fn":["tls12_handshake_transcript_fixture"],"mod":["transcript"],"struct":["ConnectionFixture"]};

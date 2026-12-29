@@ -1,1 +1,1 @@
-window.SIDEBAR_ITEMS = {"enum":["ServerCertVerifierError"],"struct":["CertificateDer","PemError","PrivateKeyDer","RootCertStore","ServerCertVerifier"]};
+window.SIDEBAR_ITEMS = {"enum":["ServerCertVerifierError"],"fn":["is_multi_tenant_certificate"],"struct":["CertificateDer","PemError","PrivateKeyDer","RootCertStore","ServerCertVerifier"]};
