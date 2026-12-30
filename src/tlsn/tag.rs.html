@@ -237,220 +237,218 @@
 <a href=#237 id=237 data-nosnippet>237</a></span><span class="kw">mod </span>tests {
 <a href=#238 id=238 data-nosnippet>238</a>    <span class="kw">use super</span>::<span class="kw-2">*</span>;
 <a href=#239 id=239 data-nosnippet>239</a>
-<a href=#240 id=240 data-nosnippet>240</a>    <span class="kw">use </span>aes::{
-<a href=#241 id=241 data-nosnippet>241</a>        Aes128 <span class="kw">as </span>AesCipher,
-<a href=#242 id=242 data-nosnippet>242</a>        cipher::{BlockEncrypt, KeyInit <span class="kw">as _</span>},
-<a href=#243 id=243 data-nosnippet>243</a>    };
-<a href=#244 id=244 data-nosnippet>244</a>    <span class="kw">use </span>aes_gcm::{
-<a href=#245 id=245 data-nosnippet>245</a>        Aes128Gcm, Key, Nonce,
-<a href=#246 id=246 data-nosnippet>246</a>        aead::{Aead, NewAead, Payload},
-<a href=#247 id=247 data-nosnippet>247</a>    };
-<a href=#248 id=248 data-nosnippet>248</a>    <span class="kw">use </span>mpz_common::context::test_st_context;
-<a href=#249 id=249 data-nosnippet>249</a>    <span class="kw">use </span>mpz_ideal_vm::IdealVm;
-<a href=#250 id=250 data-nosnippet>250</a>    <span class="kw">use </span>mpz_vm_core::Execute;
-<a href=#251 id=251 data-nosnippet>251</a>    <span class="kw">use </span>tlsn_core::transcript::ContentType;
-<a href=#252 id=252 data-nosnippet>252</a>
-<a href=#253 id=253 data-nosnippet>253</a>    <span class="comment">// Test key/IV material, reused across the cases.
-<a href=#254 id=254 data-nosnippet>254</a>    </span><span class="kw">const </span>KEY: [u8; <span class="number">16</span>] = [
-<a href=#255 id=255 data-nosnippet>255</a>        <span class="number">0x2b</span>, <span class="number">0x7e</span>, <span class="number">0x15</span>, <span class="number">0x16</span>, <span class="number">0x28</span>, <span class="number">0xae</span>, <span class="number">0xd2</span>, <span class="number">0xa6</span>, <span class="number">0xab</span>, <span class="number">0xf7</span>, <span class="number">0x15</span>, <span class="number">0x88</span>, <span class="number">0x09</span>, <span class="number">0xcf</span>, <span class="number">0x4f</span>,
-<a href=#256 id=256 data-nosnippet>256</a>        <span class="number">0x3c</span>,
+<a href=#240 id=240 data-nosnippet>240</a>    <span class="kw">use </span>aes::{Aes128 <span class="kw">as </span>AesCipher, cipher::BlockCipherEncrypt};
+<a href=#241 id=241 data-nosnippet>241</a>    <span class="kw">use </span>aes_gcm::{
+<a href=#242 id=242 data-nosnippet>242</a>        Aes128Gcm, KeyInit,
+<a href=#243 id=243 data-nosnippet>243</a>        aead::{Aead, Nonce, Payload},
+<a href=#244 id=244 data-nosnippet>244</a>    };
+<a href=#245 id=245 data-nosnippet>245</a>    <span class="kw">use </span>mpz_common::context::test_st_context;
+<a href=#246 id=246 data-nosnippet>246</a>    <span class="kw">use </span>mpz_ideal_vm::IdealVm;
+<a href=#247 id=247 data-nosnippet>247</a>    <span class="kw">use </span>mpz_vm_core::Execute;
+<a href=#248 id=248 data-nosnippet>248</a>    <span class="kw">use </span>tlsn_core::transcript::ContentType;
+<a href=#249 id=249 data-nosnippet>249</a>
+<a href=#250 id=250 data-nosnippet>250</a>    <span class="comment">// Test key/IV material, reused across the cases.
+<a href=#251 id=251 data-nosnippet>251</a>    </span><span class="kw">const </span>KEY: [u8; <span class="number">16</span>] = [
+<a href=#252 id=252 data-nosnippet>252</a>        <span class="number">0x2b</span>, <span class="number">0x7e</span>, <span class="number">0x15</span>, <span class="number">0x16</span>, <span class="number">0x28</span>, <span class="number">0xae</span>, <span class="number">0xd2</span>, <span class="number">0xa6</span>, <span class="number">0xab</span>, <span class="number">0xf7</span>, <span class="number">0x15</span>, <span class="number">0x88</span>, <span class="number">0x09</span>, <span class="number">0xcf</span>, <span class="number">0x4f</span>,
+<a href=#253 id=253 data-nosnippet>253</a>        <span class="number">0x3c</span>,
+<a href=#254 id=254 data-nosnippet>254</a>    ];
+<a href=#255 id=255 data-nosnippet>255</a>    <span class="kw">const </span>IV12: [u8; <span class="number">12</span>] = [
+<a href=#256 id=256 data-nosnippet>256</a>        <span class="number">0xca</span>, <span class="number">0xfe</span>, <span class="number">0xba</span>, <span class="number">0xbe</span>, <span class="number">0xfa</span>, <span class="number">0xce</span>, <span class="number">0xdb</span>, <span class="number">0xad</span>, <span class="number">0xde</span>, <span class="number">0xca</span>, <span class="number">0xf8</span>, <span class="number">0x88</span>,
 <a href=#257 id=257 data-nosnippet>257</a>    ];
-<a href=#258 id=258 data-nosnippet>258</a>    <span class="kw">const </span>IV12: [u8; <span class="number">12</span>] = [
-<a href=#259 id=259 data-nosnippet>259</a>        <span class="number">0xca</span>, <span class="number">0xfe</span>, <span class="number">0xba</span>, <span class="number">0xbe</span>, <span class="number">0xfa</span>, <span class="number">0xce</span>, <span class="number">0xdb</span>, <span class="number">0xad</span>, <span class="number">0xde</span>, <span class="number">0xca</span>, <span class="number">0xf8</span>, <span class="number">0x88</span>,
-<a href=#260 id=260 data-nosnippet>260</a>    ];
-<a href=#261 id=261 data-nosnippet>261</a>    <span class="kw">const </span>IV4: [u8; <span class="number">4</span>] = [<span class="number">0xde</span>, <span class="number">0xad</span>, <span class="number">0xbe</span>, <span class="number">0xef</span>];
-<a href=#262 id=262 data-nosnippet>262</a>
-<a href=#263 id=263 data-nosnippet>263</a>    <span class="doccomment">/// GHASH key `H = AES_K(0^16)`.
-<a href=#264 id=264 data-nosnippet>264</a>    </span><span class="kw">fn </span>ghash_key(key: [u8; <span class="number">16</span>]) -&gt; [u8; <span class="number">16</span>] {
-<a href=#265 id=265 data-nosnippet>265</a>        <span class="kw">let </span><span class="kw-2">mut </span>block = [<span class="number">0u8</span>; <span class="number">16</span>].into();
-<a href=#266 id=266 data-nosnippet>266</a>        <span class="kw">let </span>cipher = AesCipher::new(<span class="kw-2">&amp;</span>key.into());
-<a href=#267 id=267 data-nosnippet>267</a>        cipher.encrypt_block(<span class="kw-2">&amp;mut </span>block);
-<a href=#268 id=268 data-nosnippet>268</a>        block.into()
-<a href=#269 id=269 data-nosnippet>269</a>    }
-<a href=#270 id=270 data-nosnippet>270</a>
-<a href=#271 id=271 data-nosnippet>271</a>    <span class="doccomment">/// Seals `plaintext` with AES-128-GCM, returning `(ciphertext, tag)` with
-<a href=#272 id=272 data-nosnippet>272</a>    /// the 16-byte tag split out.
-<a href=#273 id=273 data-nosnippet>273</a>    </span><span class="kw">fn </span>gcm_seal(
-<a href=#274 id=274 data-nosnippet>274</a>        key: [u8; <span class="number">16</span>],
-<a href=#275 id=275 data-nosnippet>275</a>        nonce12: [u8; <span class="number">12</span>],
-<a href=#276 id=276 data-nosnippet>276</a>        aad: <span class="kw-2">&amp;</span>[u8],
-<a href=#277 id=277 data-nosnippet>277</a>        plaintext: <span class="kw-2">&amp;</span>[u8],
-<a href=#278 id=278 data-nosnippet>278</a>    ) -&gt; (Vec&lt;u8&gt;, Vec&lt;u8&gt;) {
-<a href=#279 id=279 data-nosnippet>279</a>        <span class="kw">let </span>cipher = Aes128Gcm::new(Key::from_slice(<span class="kw-2">&amp;</span>key));
-<a href=#280 id=280 data-nosnippet>280</a>        <span class="kw">let </span><span class="kw-2">mut </span>out = cipher
-<a href=#281 id=281 data-nosnippet>281</a>            .encrypt(
-<a href=#282 id=282 data-nosnippet>282</a>                Nonce::from_slice(<span class="kw-2">&amp;</span>nonce12),
-<a href=#283 id=283 data-nosnippet>283</a>                Payload {
-<a href=#284 id=284 data-nosnippet>284</a>                    msg: plaintext,
-<a href=#285 id=285 data-nosnippet>285</a>                    aad,
-<a href=#286 id=286 data-nosnippet>286</a>                },
-<a href=#287 id=287 data-nosnippet>287</a>            )
-<a href=#288 id=288 data-nosnippet>288</a>            .expect(<span class="string">"gcm encryption succeeds"</span>);
-<a href=#289 id=289 data-nosnippet>289</a>        <span class="kw">let </span>tag = out.split_off(out.len() - <span class="number">16</span>);
-<a href=#290 id=290 data-nosnippet>290</a>        (out, tag)
-<a href=#291 id=291 data-nosnippet>291</a>    }
-<a href=#292 id=292 data-nosnippet>292</a>
-<a href=#293 id=293 data-nosnippet>293</a>    <span class="doccomment">/// Builds a real TLS 1.3 application-data record for sequence `seq`.
-<a href=#294 id=294 data-nosnippet>294</a>    </span><span class="kw">fn </span>make_tls13_record(key: [u8; <span class="number">16</span>], iv12: [u8; <span class="number">12</span>], seq: u64, plaintext: <span class="kw-2">&amp;</span>[u8]) -&gt; Record {
-<a href=#295 id=295 data-nosnippet>295</a>        <span class="comment">// nonce = write_iv XOR (0^4 || seq_be64).
-<a href=#296 id=296 data-nosnippet>296</a>        </span><span class="kw">let </span><span class="kw-2">mut </span>nonce = iv12;
-<a href=#297 id=297 data-nosnippet>297</a>        <span class="kw">for </span>(n, s) <span class="kw">in </span>nonce[<span class="number">4</span>..].iter_mut().zip(seq.to_be_bytes()) {
-<a href=#298 id=298 data-nosnippet>298</a>            <span class="kw-2">*</span>n ^= s;
-<a href=#299 id=299 data-nosnippet>299</a>        }
-<a href=#300 id=300 data-nosnippet>300</a>
-<a href=#301 id=301 data-nosnippet>301</a>        <span class="kw">let </span>aad = make_tls13_aad(plaintext.len() + TAG_LEN);
-<a href=#302 id=302 data-nosnippet>302</a>        <span class="kw">let </span>(ciphertext, tag) = gcm_seal(key, nonce, aad.as_ref(), plaintext);
-<a href=#303 id=303 data-nosnippet>303</a>
-<a href=#304 id=304 data-nosnippet>304</a>        Record::tls13(
-<a href=#305 id=305 data-nosnippet>305</a>            seq,
-<a href=#306 id=306 data-nosnippet>306</a>            ContentType::ApplicationData,
-<a href=#307 id=307 data-nosnippet>307</a>            <span class="prelude-val">None</span>,
-<a href=#308 id=308 data-nosnippet>308</a>            <span class="prelude-val">None</span>,
-<a href=#309 id=309 data-nosnippet>309</a>            ciphertext,
-<a href=#310 id=310 data-nosnippet>310</a>            <span class="prelude-val">Some</span>(tag),
-<a href=#311 id=311 data-nosnippet>311</a>        )
-<a href=#312 id=312 data-nosnippet>312</a>    }
-<a href=#313 id=313 data-nosnippet>313</a>
-<a href=#314 id=314 data-nosnippet>314</a>    <span class="doccomment">/// Builds a real TLS 1.2 application-data record for sequence `seq`.
-<a href=#315 id=315 data-nosnippet>315</a>    </span><span class="kw">fn </span>make_tls12_record(
-<a href=#316 id=316 data-nosnippet>316</a>        key: [u8; <span class="number">16</span>],
-<a href=#317 id=317 data-nosnippet>317</a>        iv4: [u8; <span class="number">4</span>],
-<a href=#318 id=318 data-nosnippet>318</a>        explicit_nonce: [u8; <span class="number">8</span>],
-<a href=#319 id=319 data-nosnippet>319</a>        seq: u64,
-<a href=#320 id=320 data-nosnippet>320</a>        plaintext: <span class="kw-2">&amp;</span>[u8],
-<a href=#321 id=321 data-nosnippet>321</a>    ) -&gt; Record {
-<a href=#322 id=322 data-nosnippet>322</a>        <span class="comment">// nonce = implicit_iv(4) || explicit_nonce(8).
-<a href=#323 id=323 data-nosnippet>323</a>        </span><span class="kw">let </span><span class="kw-2">mut </span>nonce = [<span class="number">0u8</span>; <span class="number">12</span>];
-<a href=#324 id=324 data-nosnippet>324</a>        nonce[..<span class="number">4</span>].copy_from_slice(<span class="kw-2">&amp;</span>iv4);
-<a href=#325 id=325 data-nosnippet>325</a>        nonce[<span class="number">4</span>..].copy_from_slice(<span class="kw-2">&amp;</span>explicit_nonce);
-<a href=#326 id=326 data-nosnippet>326</a>
-<a href=#327 id=327 data-nosnippet>327</a>        <span class="kw">let </span>typ = ContentType::ApplicationData;
-<a href=#328 id=328 data-nosnippet>328</a>        <span class="kw">let </span>aad = make_tls12_aad(seq, typ.into(), ProtocolVersion::TLSv1_2, plaintext.len());
-<a href=#329 id=329 data-nosnippet>329</a>        <span class="kw">let </span>(ciphertext, tag) = gcm_seal(key, nonce, aad.as_ref(), plaintext);
-<a href=#330 id=330 data-nosnippet>330</a>
-<a href=#331 id=331 data-nosnippet>331</a>        Record::tls12(
-<a href=#332 id=332 data-nosnippet>332</a>            seq,
-<a href=#333 id=333 data-nosnippet>333</a>            typ,
-<a href=#334 id=334 data-nosnippet>334</a>            <span class="prelude-val">None</span>,
-<a href=#335 id=335 data-nosnippet>335</a>            explicit_nonce.to_vec(),
-<a href=#336 id=336 data-nosnippet>336</a>            ciphertext,
-<a href=#337 id=337 data-nosnippet>337</a>            <span class="prelude-val">Some</span>(tag),
-<a href=#338 id=338 data-nosnippet>338</a>        )
-<a href=#339 id=339 data-nosnippet>339</a>    }
-<a href=#340 id=340 data-nosnippet>340</a>
-<a href=#341 id=341 data-nosnippet>341</a>    <span class="doccomment">/// Allocates and commits a public array reference in `vm`.
-<a href=#342 id=342 data-nosnippet>342</a>    </span><span class="kw">fn </span>alloc_public&lt;<span class="kw">const </span>N: usize&gt;(vm: <span class="kw-2">&amp;mut </span>IdealVm, value: [u8; N]) -&gt; Array&lt;U8, N&gt; {
-<a href=#343 id=343 data-nosnippet>343</a>        <span class="kw">let </span>r: Array&lt;U8, N&gt; = vm.alloc().unwrap();
-<a href=#344 id=344 data-nosnippet>344</a>        vm.mark_public(r).unwrap();
-<a href=#345 id=345 data-nosnippet>345</a>        vm.assign(r, value).unwrap();
-<a href=#346 id=346 data-nosnippet>346</a>        vm.commit(r).unwrap();
-<a href=#347 id=347 data-nosnippet>347</a>        r
-<a href=#348 id=348 data-nosnippet>348</a>    }
-<a href=#349 id=349 data-nosnippet>349</a>
-<a href=#350 id=350 data-nosnippet>350</a>    <span class="doccomment">/// Drives the garbler/evaluator `IdealVm` pair through the tag proof and
-<a href=#351 id=351 data-nosnippet>351</a>    /// returns the verifier-side result.
-<a href=#352 id=352 data-nosnippet>352</a>    </span><span class="kw">async fn </span>run&lt;F&gt;(records: Vec&lt;Record&gt;, <span class="kw-2">mut </span>setup: F) -&gt; <span class="prelude-ty">Result</span>&lt;(), TagProofError&gt;
-<a href=#353 id=353 data-nosnippet>353</a>    <span class="kw">where
-<a href=#354 id=354 data-nosnippet>354</a>        </span>F: FnMut(<span class="kw-2">&amp;mut </span>IdealVm, Vec&lt;Record&gt;) -&gt; <span class="prelude-ty">Result</span>&lt;TagProof, TagProofError&gt;,
-<a href=#355 id=355 data-nosnippet>355</a>    {
-<a href=#356 id=356 data-nosnippet>356</a>        <span class="kw">let </span>(<span class="kw-2">mut </span>ctx_a, <span class="kw-2">mut </span>ctx_b) = test_st_context(<span class="number">1024</span>);
-<a href=#357 id=357 data-nosnippet>357</a>        <span class="kw">let </span><span class="kw-2">mut </span>gen_vm = IdealVm::new();
-<a href=#358 id=358 data-nosnippet>358</a>        <span class="kw">let </span><span class="kw-2">mut </span>ev = IdealVm::new();
-<a href=#359 id=359 data-nosnippet>359</a>
-<a href=#360 id=360 data-nosnippet>360</a>        <span class="kw">let </span>proof_gen = setup(<span class="kw-2">&amp;mut </span>gen_vm, records.clone()).expect(<span class="string">"prover-side setup"</span>);
-<a href=#361 id=361 data-nosnippet>361</a>        <span class="kw">let </span>proof_ev = setup(<span class="kw-2">&amp;mut </span>ev, records).expect(<span class="string">"verifier-side setup"</span>);
-<a href=#362 id=362 data-nosnippet>362</a>
-<a href=#363 id=363 data-nosnippet>363</a>        <span class="macro">tokio::try_join!</span>(<span class="kw">async </span>{ gen_vm.execute_all(<span class="kw-2">&amp;mut </span>ctx_a).<span class="kw">await </span>}, <span class="kw">async </span>{
-<a href=#364 id=364 data-nosnippet>364</a>            ev.execute_all(<span class="kw-2">&amp;mut </span>ctx_b).<span class="kw">await
-<a href=#365 id=365 data-nosnippet>365</a>        </span>},)
-<a href=#366 id=366 data-nosnippet>366</a>        .unwrap();
-<a href=#367 id=367 data-nosnippet>367</a>
-<a href=#368 id=368 data-nosnippet>368</a>        <span class="comment">// The prover discards its proof output (as in production); the
-<a href=#369 id=369 data-nosnippet>369</a>        // verifier-side result is the one under test.
-<a href=#370 id=370 data-nosnippet>370</a>        </span><span class="kw">let _ </span>= proof_gen.verify();
-<a href=#371 id=371 data-nosnippet>371</a>        proof_ev.verify()
-<a href=#372 id=372 data-nosnippet>372</a>    }
-<a href=#373 id=373 data-nosnippet>373</a>
-<a href=#374 id=374 data-nosnippet>374</a>    <span class="kw">fn </span>setup_v1_3(
-<a href=#375 id=375 data-nosnippet>375</a>        vm: <span class="kw-2">&amp;mut </span>IdealVm,
-<a href=#376 id=376 data-nosnippet>376</a>        mac_key: [u8; <span class="number">16</span>],
-<a href=#377 id=377 data-nosnippet>377</a>        records: Vec&lt;Record&gt;,
-<a href=#378 id=378 data-nosnippet>378</a>    ) -&gt; <span class="prelude-ty">Result</span>&lt;TagProof, TagProofError&gt; {
-<a href=#379 id=379 data-nosnippet>379</a>        <span class="kw">let </span>key = alloc_public(vm, KEY);
-<a href=#380 id=380 data-nosnippet>380</a>        <span class="kw">let </span>iv = alloc_public(vm, IV12);
-<a href=#381 id=381 data-nosnippet>381</a>        <span class="kw">let </span>mac_key = alloc_public(vm, mac_key);
-<a href=#382 id=382 data-nosnippet>382</a>        verify_tags(vm, TagKeyIv::V1_3 { key, iv }, mac_key, records)
-<a href=#383 id=383 data-nosnippet>383</a>    }
-<a href=#384 id=384 data-nosnippet>384</a>
-<a href=#385 id=385 data-nosnippet>385</a>    <span class="kw">fn </span>setup_v1_2(
-<a href=#386 id=386 data-nosnippet>386</a>        vm: <span class="kw-2">&amp;mut </span>IdealVm,
-<a href=#387 id=387 data-nosnippet>387</a>        mac_key: [u8; <span class="number">16</span>],
-<a href=#388 id=388 data-nosnippet>388</a>        records: Vec&lt;Record&gt;,
-<a href=#389 id=389 data-nosnippet>389</a>    ) -&gt; <span class="prelude-ty">Result</span>&lt;TagProof, TagProofError&gt; {
-<a href=#390 id=390 data-nosnippet>390</a>        <span class="kw">let </span>key = alloc_public(vm, KEY);
-<a href=#391 id=391 data-nosnippet>391</a>        <span class="kw">let </span>iv = alloc_public(vm, IV4);
-<a href=#392 id=392 data-nosnippet>392</a>        <span class="kw">let </span>mac_key = alloc_public(vm, mac_key);
-<a href=#393 id=393 data-nosnippet>393</a>        verify_tags(vm, TagKeyIv::V1_2 { key, iv }, mac_key, records)
-<a href=#394 id=394 data-nosnippet>394</a>    }
-<a href=#395 id=395 data-nosnippet>395</a>
-<a href=#396 id=396 data-nosnippet>396</a>    <span class="attr">#[tokio::test]
-<a href=#397 id=397 data-nosnippet>397</a>    </span><span class="kw">async fn </span>test_verify_tags_tls13_ok() {
-<a href=#398 id=398 data-nosnippet>398</a>        <span class="kw">let </span>mac_key = ghash_key(KEY);
-<a href=#399 id=399 data-nosnippet>399</a>        <span class="kw">let </span>record = make_tls13_record(KEY, IV12, <span class="number">0</span>, <span class="string">b"hello tls 1.3 record"</span>);
-<a href=#400 id=400 data-nosnippet>400</a>
-<a href=#401 id=401 data-nosnippet>401</a>        run(<span class="macro">vec!</span>[record], |vm, recs| setup_v1_3(vm, mac_key, recs))
-<a href=#402 id=402 data-nosnippet>402</a>            .<span class="kw">await
-<a href=#403 id=403 data-nosnippet>403</a>            </span>.expect(<span class="string">"valid tls 1.3 tag verifies"</span>);
-<a href=#404 id=404 data-nosnippet>404</a>    }
-<a href=#405 id=405 data-nosnippet>405</a>
-<a href=#406 id=406 data-nosnippet>406</a>    <span class="attr">#[tokio::test]
-<a href=#407 id=407 data-nosnippet>407</a>    </span><span class="kw">async fn </span>test_verify_tags_tls13_bad_tag() {
-<a href=#408 id=408 data-nosnippet>408</a>        <span class="kw">let </span>mac_key = ghash_key(KEY);
-<a href=#409 id=409 data-nosnippet>409</a>        <span class="kw">let </span><span class="kw-2">mut </span>record = make_tls13_record(KEY, IV12, <span class="number">0</span>, <span class="string">b"hello tls 1.3 record"</span>);
-<a href=#410 id=410 data-nosnippet>410</a>
-<a href=#411 id=411 data-nosnippet>411</a>        <span class="comment">// Flip a byte of the tag.
-<a href=#412 id=412 data-nosnippet>412</a>        </span>record.tag.as_mut().unwrap()[<span class="number">0</span>] ^= <span class="number">0x01</span>;
-<a href=#413 id=413 data-nosnippet>413</a>
-<a href=#414 id=414 data-nosnippet>414</a>        <span class="kw">let </span>err = run(<span class="macro">vec!</span>[record], |vm, recs| setup_v1_3(vm, mac_key, recs))
-<a href=#415 id=415 data-nosnippet>415</a>            .<span class="kw">await
-<a href=#416 id=416 data-nosnippet>416</a>            </span>.expect_err(<span class="string">"tampered tag must fail verification"</span>);
-<a href=#417 id=417 data-nosnippet>417</a>        <span class="macro">assert!</span>(<span class="macro">matches!</span>(err.<span class="number">0</span>, ErrorRepr::InvalidTag));
-<a href=#418 id=418 data-nosnippet>418</a>    }
-<a href=#419 id=419 data-nosnippet>419</a>
-<a href=#420 id=420 data-nosnippet>420</a>    <span class="attr">#[tokio::test]
-<a href=#421 id=421 data-nosnippet>421</a>    </span><span class="kw">async fn </span>test_verify_tags_tls13_multi_seq() {
-<a href=#422 id=422 data-nosnippet>422</a>        <span class="kw">let </span>mac_key = ghash_key(KEY);
-<a href=#423 id=423 data-nosnippet>423</a>
-<a href=#424 id=424 data-nosnippet>424</a>        <span class="comment">// Two records under the same key/IV but different sequence numbers, so
-<a href=#425 id=425 data-nosnippet>425</a>        // the j0 nonce must be derived from `seq` for both to verify.
-<a href=#426 id=426 data-nosnippet>426</a>        </span><span class="kw">let </span>rec0 = make_tls13_record(KEY, IV12, <span class="number">0</span>, <span class="string">b"first record, seq 0"</span>);
-<a href=#427 id=427 data-nosnippet>427</a>        <span class="kw">let </span>rec1 = make_tls13_record(KEY, IV12, <span class="number">1</span>, <span class="string">b"second record, seq 1 with a longer body!"</span>);
-<a href=#428 id=428 data-nosnippet>428</a>
-<a href=#429 id=429 data-nosnippet>429</a>        run(<span class="macro">vec!</span>[rec0, rec1], |vm, recs| setup_v1_3(vm, mac_key, recs))
-<a href=#430 id=430 data-nosnippet>430</a>            .<span class="kw">await
-<a href=#431 id=431 data-nosnippet>431</a>            </span>.expect(<span class="string">"multi-seq tls 1.3 tags verify"</span>);
-<a href=#432 id=432 data-nosnippet>432</a>    }
-<a href=#433 id=433 data-nosnippet>433</a>
-<a href=#434 id=434 data-nosnippet>434</a>    <span class="attr">#[tokio::test]
-<a href=#435 id=435 data-nosnippet>435</a>    </span><span class="kw">async fn </span>test_verify_tags_tls12_ok() {
-<a href=#436 id=436 data-nosnippet>436</a>        <span class="kw">let </span>mac_key = ghash_key(KEY);
-<a href=#437 id=437 data-nosnippet>437</a>        <span class="kw">let </span>record = make_tls12_record(KEY, IV4, [<span class="number">0x11</span>; <span class="number">8</span>], <span class="number">0</span>, <span class="string">b"hello tls 1.2 record"</span>);
-<a href=#438 id=438 data-nosnippet>438</a>
-<a href=#439 id=439 data-nosnippet>439</a>        run(<span class="macro">vec!</span>[record], |vm, recs| setup_v1_2(vm, mac_key, recs))
-<a href=#440 id=440 data-nosnippet>440</a>            .<span class="kw">await
-<a href=#441 id=441 data-nosnippet>441</a>            </span>.expect(<span class="string">"valid tls 1.2 tag verifies"</span>);
-<a href=#442 id=442 data-nosnippet>442</a>    }
-<a href=#443 id=443 data-nosnippet>443</a>
-<a href=#444 id=444 data-nosnippet>444</a>    <span class="attr">#[tokio::test]
-<a href=#445 id=445 data-nosnippet>445</a>    </span><span class="kw">async fn </span>test_verify_tags_tls12_bad_tag() {
-<a href=#446 id=446 data-nosnippet>446</a>        <span class="kw">let </span>mac_key = ghash_key(KEY);
-<a href=#447 id=447 data-nosnippet>447</a>        <span class="kw">let </span><span class="kw-2">mut </span>record = make_tls12_record(KEY, IV4, [<span class="number">0x11</span>; <span class="number">8</span>], <span class="number">0</span>, <span class="string">b"hello tls 1.2 record"</span>);
-<a href=#448 id=448 data-nosnippet>448</a>        record.tag.as_mut().unwrap()[<span class="number">0</span>] ^= <span class="number">0x01</span>;
-<a href=#449 id=449 data-nosnippet>449</a>
-<a href=#450 id=450 data-nosnippet>450</a>        <span class="kw">let </span>err = run(<span class="macro">vec!</span>[record], |vm, recs| setup_v1_2(vm, mac_key, recs))
-<a href=#451 id=451 data-nosnippet>451</a>            .<span class="kw">await
-<a href=#452 id=452 data-nosnippet>452</a>            </span>.expect_err(<span class="string">"tampered tls 1.2 tag must fail verification"</span>);
-<a href=#453 id=453 data-nosnippet>453</a>        <span class="macro">assert!</span>(<span class="macro">matches!</span>(err.<span class="number">0</span>, ErrorRepr::InvalidTag));
-<a href=#454 id=454 data-nosnippet>454</a>    }
-<a href=#455 id=455 data-nosnippet>455</a>}
+<a href=#258 id=258 data-nosnippet>258</a>    <span class="kw">const </span>IV4: [u8; <span class="number">4</span>] = [<span class="number">0xde</span>, <span class="number">0xad</span>, <span class="number">0xbe</span>, <span class="number">0xef</span>];
+<a href=#259 id=259 data-nosnippet>259</a>
+<a href=#260 id=260 data-nosnippet>260</a>    <span class="doccomment">/// GHASH key `H = AES_K(0^16)`.
+<a href=#261 id=261 data-nosnippet>261</a>    </span><span class="kw">fn </span>ghash_key(key: [u8; <span class="number">16</span>]) -&gt; [u8; <span class="number">16</span>] {
+<a href=#262 id=262 data-nosnippet>262</a>        <span class="kw">let </span><span class="kw-2">mut </span>block = [<span class="number">0u8</span>; <span class="number">16</span>].into();
+<a href=#263 id=263 data-nosnippet>263</a>        <span class="kw">let </span>cipher = AesCipher::new(<span class="kw-2">&amp;</span>key.into());
+<a href=#264 id=264 data-nosnippet>264</a>        cipher.encrypt_block(<span class="kw-2">&amp;mut </span>block);
+<a href=#265 id=265 data-nosnippet>265</a>        block.into()
+<a href=#266 id=266 data-nosnippet>266</a>    }
+<a href=#267 id=267 data-nosnippet>267</a>
+<a href=#268 id=268 data-nosnippet>268</a>    <span class="doccomment">/// Seals `plaintext` with AES-128-GCM, returning `(ciphertext, tag)` with
+<a href=#269 id=269 data-nosnippet>269</a>    /// the 16-byte tag split out.
+<a href=#270 id=270 data-nosnippet>270</a>    </span><span class="kw">fn </span>gcm_seal(
+<a href=#271 id=271 data-nosnippet>271</a>        key: [u8; <span class="number">16</span>],
+<a href=#272 id=272 data-nosnippet>272</a>        nonce12: [u8; <span class="number">12</span>],
+<a href=#273 id=273 data-nosnippet>273</a>        aad: <span class="kw-2">&amp;</span>[u8],
+<a href=#274 id=274 data-nosnippet>274</a>        plaintext: <span class="kw-2">&amp;</span>[u8],
+<a href=#275 id=275 data-nosnippet>275</a>    ) -&gt; (Vec&lt;u8&gt;, Vec&lt;u8&gt;) {
+<a href=#276 id=276 data-nosnippet>276</a>        <span class="kw">let </span>cipher = Aes128Gcm::new(<span class="kw-2">&amp;</span>key.into());
+<a href=#277 id=277 data-nosnippet>277</a>        <span class="kw">let </span>nonce: Nonce&lt;Aes128Gcm&gt; = nonce12.into();
+<a href=#278 id=278 data-nosnippet>278</a>        <span class="kw">let </span><span class="kw-2">mut </span>out = cipher
+<a href=#279 id=279 data-nosnippet>279</a>            .encrypt(
+<a href=#280 id=280 data-nosnippet>280</a>                <span class="kw-2">&amp;</span>nonce,
+<a href=#281 id=281 data-nosnippet>281</a>                Payload {
+<a href=#282 id=282 data-nosnippet>282</a>                    msg: plaintext,
+<a href=#283 id=283 data-nosnippet>283</a>                    aad,
+<a href=#284 id=284 data-nosnippet>284</a>                },
+<a href=#285 id=285 data-nosnippet>285</a>            )
+<a href=#286 id=286 data-nosnippet>286</a>            .expect(<span class="string">"gcm encryption succeeds"</span>);
+<a href=#287 id=287 data-nosnippet>287</a>        <span class="kw">let </span>tag = out.split_off(out.len() - <span class="number">16</span>);
+<a href=#288 id=288 data-nosnippet>288</a>        (out, tag)
+<a href=#289 id=289 data-nosnippet>289</a>    }
+<a href=#290 id=290 data-nosnippet>290</a>
+<a href=#291 id=291 data-nosnippet>291</a>    <span class="doccomment">/// Builds a real TLS 1.3 application-data record for sequence `seq`.
+<a href=#292 id=292 data-nosnippet>292</a>    </span><span class="kw">fn </span>make_tls13_record(key: [u8; <span class="number">16</span>], iv12: [u8; <span class="number">12</span>], seq: u64, plaintext: <span class="kw-2">&amp;</span>[u8]) -&gt; Record {
+<a href=#293 id=293 data-nosnippet>293</a>        <span class="comment">// nonce = write_iv XOR (0^4 || seq_be64).
+<a href=#294 id=294 data-nosnippet>294</a>        </span><span class="kw">let </span><span class="kw-2">mut </span>nonce = iv12;
+<a href=#295 id=295 data-nosnippet>295</a>        <span class="kw">for </span>(n, s) <span class="kw">in </span>nonce[<span class="number">4</span>..].iter_mut().zip(seq.to_be_bytes()) {
+<a href=#296 id=296 data-nosnippet>296</a>            <span class="kw-2">*</span>n ^= s;
+<a href=#297 id=297 data-nosnippet>297</a>        }
+<a href=#298 id=298 data-nosnippet>298</a>
+<a href=#299 id=299 data-nosnippet>299</a>        <span class="kw">let </span>aad = make_tls13_aad(plaintext.len() + TAG_LEN);
+<a href=#300 id=300 data-nosnippet>300</a>        <span class="kw">let </span>(ciphertext, tag) = gcm_seal(key, nonce, aad.as_ref(), plaintext);
+<a href=#301 id=301 data-nosnippet>301</a>
+<a href=#302 id=302 data-nosnippet>302</a>        Record::tls13(
+<a href=#303 id=303 data-nosnippet>303</a>            seq,
+<a href=#304 id=304 data-nosnippet>304</a>            ContentType::ApplicationData,
+<a href=#305 id=305 data-nosnippet>305</a>            <span class="prelude-val">None</span>,
+<a href=#306 id=306 data-nosnippet>306</a>            <span class="prelude-val">None</span>,
+<a href=#307 id=307 data-nosnippet>307</a>            ciphertext,
+<a href=#308 id=308 data-nosnippet>308</a>            <span class="prelude-val">Some</span>(tag),
+<a href=#309 id=309 data-nosnippet>309</a>        )
+<a href=#310 id=310 data-nosnippet>310</a>    }
+<a href=#311 id=311 data-nosnippet>311</a>
+<a href=#312 id=312 data-nosnippet>312</a>    <span class="doccomment">/// Builds a real TLS 1.2 application-data record for sequence `seq`.
+<a href=#313 id=313 data-nosnippet>313</a>    </span><span class="kw">fn </span>make_tls12_record(
+<a href=#314 id=314 data-nosnippet>314</a>        key: [u8; <span class="number">16</span>],
+<a href=#315 id=315 data-nosnippet>315</a>        iv4: [u8; <span class="number">4</span>],
+<a href=#316 id=316 data-nosnippet>316</a>        explicit_nonce: [u8; <span class="number">8</span>],
+<a href=#317 id=317 data-nosnippet>317</a>        seq: u64,
+<a href=#318 id=318 data-nosnippet>318</a>        plaintext: <span class="kw-2">&amp;</span>[u8],
+<a href=#319 id=319 data-nosnippet>319</a>    ) -&gt; Record {
+<a href=#320 id=320 data-nosnippet>320</a>        <span class="comment">// nonce = implicit_iv(4) || explicit_nonce(8).
+<a href=#321 id=321 data-nosnippet>321</a>        </span><span class="kw">let </span><span class="kw-2">mut </span>nonce = [<span class="number">0u8</span>; <span class="number">12</span>];
+<a href=#322 id=322 data-nosnippet>322</a>        nonce[..<span class="number">4</span>].copy_from_slice(<span class="kw-2">&amp;</span>iv4);
+<a href=#323 id=323 data-nosnippet>323</a>        nonce[<span class="number">4</span>..].copy_from_slice(<span class="kw-2">&amp;</span>explicit_nonce);
+<a href=#324 id=324 data-nosnippet>324</a>
+<a href=#325 id=325 data-nosnippet>325</a>        <span class="kw">let </span>typ = ContentType::ApplicationData;
+<a href=#326 id=326 data-nosnippet>326</a>        <span class="kw">let </span>aad = make_tls12_aad(seq, typ.into(), ProtocolVersion::TLSv1_2, plaintext.len());
+<a href=#327 id=327 data-nosnippet>327</a>        <span class="kw">let </span>(ciphertext, tag) = gcm_seal(key, nonce, aad.as_ref(), plaintext);
+<a href=#328 id=328 data-nosnippet>328</a>
+<a href=#329 id=329 data-nosnippet>329</a>        Record::tls12(
+<a href=#330 id=330 data-nosnippet>330</a>            seq,
+<a href=#331 id=331 data-nosnippet>331</a>            typ,
+<a href=#332 id=332 data-nosnippet>332</a>            <span class="prelude-val">None</span>,
+<a href=#333 id=333 data-nosnippet>333</a>            explicit_nonce.to_vec(),
+<a href=#334 id=334 data-nosnippet>334</a>            ciphertext,
+<a href=#335 id=335 data-nosnippet>335</a>            <span class="prelude-val">Some</span>(tag),
+<a href=#336 id=336 data-nosnippet>336</a>        )
+<a href=#337 id=337 data-nosnippet>337</a>    }
+<a href=#338 id=338 data-nosnippet>338</a>
+<a href=#339 id=339 data-nosnippet>339</a>    <span class="doccomment">/// Allocates and commits a public array reference in `vm`.
+<a href=#340 id=340 data-nosnippet>340</a>    </span><span class="kw">fn </span>alloc_public&lt;<span class="kw">const </span>N: usize&gt;(vm: <span class="kw-2">&amp;mut </span>IdealVm, value: [u8; N]) -&gt; Array&lt;U8, N&gt; {
+<a href=#341 id=341 data-nosnippet>341</a>        <span class="kw">let </span>r: Array&lt;U8, N&gt; = vm.alloc().unwrap();
+<a href=#342 id=342 data-nosnippet>342</a>        vm.mark_public(r).unwrap();
+<a href=#343 id=343 data-nosnippet>343</a>        vm.assign(r, value).unwrap();
+<a href=#344 id=344 data-nosnippet>344</a>        vm.commit(r).unwrap();
+<a href=#345 id=345 data-nosnippet>345</a>        r
+<a href=#346 id=346 data-nosnippet>346</a>    }
+<a href=#347 id=347 data-nosnippet>347</a>
+<a href=#348 id=348 data-nosnippet>348</a>    <span class="doccomment">/// Drives the garbler/evaluator `IdealVm` pair through the tag proof and
+<a href=#349 id=349 data-nosnippet>349</a>    /// returns the verifier-side result.
+<a href=#350 id=350 data-nosnippet>350</a>    </span><span class="kw">async fn </span>run&lt;F&gt;(records: Vec&lt;Record&gt;, <span class="kw-2">mut </span>setup: F) -&gt; <span class="prelude-ty">Result</span>&lt;(), TagProofError&gt;
+<a href=#351 id=351 data-nosnippet>351</a>    <span class="kw">where
+<a href=#352 id=352 data-nosnippet>352</a>        </span>F: FnMut(<span class="kw-2">&amp;mut </span>IdealVm, Vec&lt;Record&gt;) -&gt; <span class="prelude-ty">Result</span>&lt;TagProof, TagProofError&gt;,
+<a href=#353 id=353 data-nosnippet>353</a>    {
+<a href=#354 id=354 data-nosnippet>354</a>        <span class="kw">let </span>(<span class="kw-2">mut </span>ctx_a, <span class="kw-2">mut </span>ctx_b) = test_st_context(<span class="number">1024</span>);
+<a href=#355 id=355 data-nosnippet>355</a>        <span class="kw">let </span><span class="kw-2">mut </span>gen_vm = IdealVm::new();
+<a href=#356 id=356 data-nosnippet>356</a>        <span class="kw">let </span><span class="kw-2">mut </span>ev = IdealVm::new();
+<a href=#357 id=357 data-nosnippet>357</a>
+<a href=#358 id=358 data-nosnippet>358</a>        <span class="kw">let </span>proof_gen = setup(<span class="kw-2">&amp;mut </span>gen_vm, records.clone()).expect(<span class="string">"prover-side setup"</span>);
+<a href=#359 id=359 data-nosnippet>359</a>        <span class="kw">let </span>proof_ev = setup(<span class="kw-2">&amp;mut </span>ev, records).expect(<span class="string">"verifier-side setup"</span>);
+<a href=#360 id=360 data-nosnippet>360</a>
+<a href=#361 id=361 data-nosnippet>361</a>        <span class="macro">tokio::try_join!</span>(<span class="kw">async </span>{ gen_vm.execute_all(<span class="kw-2">&amp;mut </span>ctx_a).<span class="kw">await </span>}, <span class="kw">async </span>{
+<a href=#362 id=362 data-nosnippet>362</a>            ev.execute_all(<span class="kw-2">&amp;mut </span>ctx_b).<span class="kw">await
+<a href=#363 id=363 data-nosnippet>363</a>        </span>},)
+<a href=#364 id=364 data-nosnippet>364</a>        .unwrap();
+<a href=#365 id=365 data-nosnippet>365</a>
+<a href=#366 id=366 data-nosnippet>366</a>        <span class="comment">// The prover discards its proof output (as in production); the
+<a href=#367 id=367 data-nosnippet>367</a>        // verifier-side result is the one under test.
+<a href=#368 id=368 data-nosnippet>368</a>        </span><span class="kw">let _ </span>= proof_gen.verify();
+<a href=#369 id=369 data-nosnippet>369</a>        proof_ev.verify()
+<a href=#370 id=370 data-nosnippet>370</a>    }
+<a href=#371 id=371 data-nosnippet>371</a>
+<a href=#372 id=372 data-nosnippet>372</a>    <span class="kw">fn </span>setup_v1_3(
+<a href=#373 id=373 data-nosnippet>373</a>        vm: <span class="kw-2">&amp;mut </span>IdealVm,
+<a href=#374 id=374 data-nosnippet>374</a>        mac_key: [u8; <span class="number">16</span>],
+<a href=#375 id=375 data-nosnippet>375</a>        records: Vec&lt;Record&gt;,
+<a href=#376 id=376 data-nosnippet>376</a>    ) -&gt; <span class="prelude-ty">Result</span>&lt;TagProof, TagProofError&gt; {
+<a href=#377 id=377 data-nosnippet>377</a>        <span class="kw">let </span>key = alloc_public(vm, KEY);
+<a href=#378 id=378 data-nosnippet>378</a>        <span class="kw">let </span>iv = alloc_public(vm, IV12);
+<a href=#379 id=379 data-nosnippet>379</a>        <span class="kw">let </span>mac_key = alloc_public(vm, mac_key);
+<a href=#380 id=380 data-nosnippet>380</a>        verify_tags(vm, TagKeyIv::V1_3 { key, iv }, mac_key, records)
+<a href=#381 id=381 data-nosnippet>381</a>    }
+<a href=#382 id=382 data-nosnippet>382</a>
+<a href=#383 id=383 data-nosnippet>383</a>    <span class="kw">fn </span>setup_v1_2(
+<a href=#384 id=384 data-nosnippet>384</a>        vm: <span class="kw-2">&amp;mut </span>IdealVm,
+<a href=#385 id=385 data-nosnippet>385</a>        mac_key: [u8; <span class="number">16</span>],
+<a href=#386 id=386 data-nosnippet>386</a>        records: Vec&lt;Record&gt;,
+<a href=#387 id=387 data-nosnippet>387</a>    ) -&gt; <span class="prelude-ty">Result</span>&lt;TagProof, TagProofError&gt; {
+<a href=#388 id=388 data-nosnippet>388</a>        <span class="kw">let </span>key = alloc_public(vm, KEY);
+<a href=#389 id=389 data-nosnippet>389</a>        <span class="kw">let </span>iv = alloc_public(vm, IV4);
+<a href=#390 id=390 data-nosnippet>390</a>        <span class="kw">let </span>mac_key = alloc_public(vm, mac_key);
+<a href=#391 id=391 data-nosnippet>391</a>        verify_tags(vm, TagKeyIv::V1_2 { key, iv }, mac_key, records)
+<a href=#392 id=392 data-nosnippet>392</a>    }
+<a href=#393 id=393 data-nosnippet>393</a>
+<a href=#394 id=394 data-nosnippet>394</a>    <span class="attr">#[tokio::test]
+<a href=#395 id=395 data-nosnippet>395</a>    </span><span class="kw">async fn </span>test_verify_tags_tls13_ok() {
+<a href=#396 id=396 data-nosnippet>396</a>        <span class="kw">let </span>mac_key = ghash_key(KEY);
+<a href=#397 id=397 data-nosnippet>397</a>        <span class="kw">let </span>record = make_tls13_record(KEY, IV12, <span class="number">0</span>, <span class="string">b"hello tls 1.3 record"</span>);
+<a href=#398 id=398 data-nosnippet>398</a>
+<a href=#399 id=399 data-nosnippet>399</a>        run(<span class="macro">vec!</span>[record], |vm, recs| setup_v1_3(vm, mac_key, recs))
+<a href=#400 id=400 data-nosnippet>400</a>            .<span class="kw">await
+<a href=#401 id=401 data-nosnippet>401</a>            </span>.expect(<span class="string">"valid tls 1.3 tag verifies"</span>);
+<a href=#402 id=402 data-nosnippet>402</a>    }
+<a href=#403 id=403 data-nosnippet>403</a>
+<a href=#404 id=404 data-nosnippet>404</a>    <span class="attr">#[tokio::test]
+<a href=#405 id=405 data-nosnippet>405</a>    </span><span class="kw">async fn </span>test_verify_tags_tls13_bad_tag() {
+<a href=#406 id=406 data-nosnippet>406</a>        <span class="kw">let </span>mac_key = ghash_key(KEY);
+<a href=#407 id=407 data-nosnippet>407</a>        <span class="kw">let </span><span class="kw-2">mut </span>record = make_tls13_record(KEY, IV12, <span class="number">0</span>, <span class="string">b"hello tls 1.3 record"</span>);
+<a href=#408 id=408 data-nosnippet>408</a>
+<a href=#409 id=409 data-nosnippet>409</a>        <span class="comment">// Flip a byte of the tag.
+<a href=#410 id=410 data-nosnippet>410</a>        </span>record.tag.as_mut().unwrap()[<span class="number">0</span>] ^= <span class="number">0x01</span>;
+<a href=#411 id=411 data-nosnippet>411</a>
+<a href=#412 id=412 data-nosnippet>412</a>        <span class="kw">let </span>err = run(<span class="macro">vec!</span>[record], |vm, recs| setup_v1_3(vm, mac_key, recs))
+<a href=#413 id=413 data-nosnippet>413</a>            .<span class="kw">await
+<a href=#414 id=414 data-nosnippet>414</a>            </span>.expect_err(<span class="string">"tampered tag must fail verification"</span>);
+<a href=#415 id=415 data-nosnippet>415</a>        <span class="macro">assert!</span>(<span class="macro">matches!</span>(err.<span class="number">0</span>, ErrorRepr::InvalidTag));
+<a href=#416 id=416 data-nosnippet>416</a>    }
+<a href=#417 id=417 data-nosnippet>417</a>
+<a href=#418 id=418 data-nosnippet>418</a>    <span class="attr">#[tokio::test]
+<a href=#419 id=419 data-nosnippet>419</a>    </span><span class="kw">async fn </span>test_verify_tags_tls13_multi_seq() {
+<a href=#420 id=420 data-nosnippet>420</a>        <span class="kw">let </span>mac_key = ghash_key(KEY);
+<a href=#421 id=421 data-nosnippet>421</a>
+<a href=#422 id=422 data-nosnippet>422</a>        <span class="comment">// Two records under the same key/IV but different sequence numbers, so
+<a href=#423 id=423 data-nosnippet>423</a>        // the j0 nonce must be derived from `seq` for both to verify.
+<a href=#424 id=424 data-nosnippet>424</a>        </span><span class="kw">let </span>rec0 = make_tls13_record(KEY, IV12, <span class="number">0</span>, <span class="string">b"first record, seq 0"</span>);
+<a href=#425 id=425 data-nosnippet>425</a>        <span class="kw">let </span>rec1 = make_tls13_record(KEY, IV12, <span class="number">1</span>, <span class="string">b"second record, seq 1 with a longer body!"</span>);
+<a href=#426 id=426 data-nosnippet>426</a>
+<a href=#427 id=427 data-nosnippet>427</a>        run(<span class="macro">vec!</span>[rec0, rec1], |vm, recs| setup_v1_3(vm, mac_key, recs))
+<a href=#428 id=428 data-nosnippet>428</a>            .<span class="kw">await
+<a href=#429 id=429 data-nosnippet>429</a>            </span>.expect(<span class="string">"multi-seq tls 1.3 tags verify"</span>);
+<a href=#430 id=430 data-nosnippet>430</a>    }
+<a href=#431 id=431 data-nosnippet>431</a>
+<a href=#432 id=432 data-nosnippet>432</a>    <span class="attr">#[tokio::test]
+<a href=#433 id=433 data-nosnippet>433</a>    </span><span class="kw">async fn </span>test_verify_tags_tls12_ok() {
+<a href=#434 id=434 data-nosnippet>434</a>        <span class="kw">let </span>mac_key = ghash_key(KEY);
+<a href=#435 id=435 data-nosnippet>435</a>        <span class="kw">let </span>record = make_tls12_record(KEY, IV4, [<span class="number">0x11</span>; <span class="number">8</span>], <span class="number">0</span>, <span class="string">b"hello tls 1.2 record"</span>);
+<a href=#436 id=436 data-nosnippet>436</a>
+<a href=#437 id=437 data-nosnippet>437</a>        run(<span class="macro">vec!</span>[record], |vm, recs| setup_v1_2(vm, mac_key, recs))
+<a href=#438 id=438 data-nosnippet>438</a>            .<span class="kw">await
+<a href=#439 id=439 data-nosnippet>439</a>            </span>.expect(<span class="string">"valid tls 1.2 tag verifies"</span>);
+<a href=#440 id=440 data-nosnippet>440</a>    }
+<a href=#441 id=441 data-nosnippet>441</a>
+<a href=#442 id=442 data-nosnippet>442</a>    <span class="attr">#[tokio::test]
+<a href=#443 id=443 data-nosnippet>443</a>    </span><span class="kw">async fn </span>test_verify_tags_tls12_bad_tag() {
+<a href=#444 id=444 data-nosnippet>444</a>        <span class="kw">let </span>mac_key = ghash_key(KEY);
+<a href=#445 id=445 data-nosnippet>445</a>        <span class="kw">let </span><span class="kw-2">mut </span>record = make_tls12_record(KEY, IV4, [<span class="number">0x11</span>; <span class="number">8</span>], <span class="number">0</span>, <span class="string">b"hello tls 1.2 record"</span>);
+<a href=#446 id=446 data-nosnippet>446</a>        record.tag.as_mut().unwrap()[<span class="number">0</span>] ^= <span class="number">0x01</span>;
+<a href=#447 id=447 data-nosnippet>447</a>
+<a href=#448 id=448 data-nosnippet>448</a>        <span class="kw">let </span>err = run(<span class="macro">vec!</span>[record], |vm, recs| setup_v1_2(vm, mac_key, recs))
+<a href=#449 id=449 data-nosnippet>449</a>            .<span class="kw">await
+<a href=#450 id=450 data-nosnippet>450</a>            </span>.expect_err(<span class="string">"tampered tls 1.2 tag must fail verification"</span>);
+<a href=#451 id=451 data-nosnippet>451</a>        <span class="macro">assert!</span>(<span class="macro">matches!</span>(err.<span class="number">0</span>, ErrorRepr::InvalidTag));
+<a href=#452 id=452 data-nosnippet>452</a>    }
+<a href=#453 id=453 data-nosnippet>453</a>}
 </code></pre></div></section></main></body></html>
