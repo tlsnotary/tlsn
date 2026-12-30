@@ -31,7 +31,7 @@ serde_json = { version = "1.0" }
 serde-wasm-bindgen = { version = "0.6" }
 tracing = { workspace = true }
 tracing-subscriber = { workspace = true }
-wasm-tracing = { version = "0.1" }
+wasm-tracing = "2.1"
 tsify = { version = "0.5.8", default-features = false, features = ["js"] }
 wasm-bindgen = { version = "0.2" }
 wasm-bindgen-futures = { version = "0.4" }
