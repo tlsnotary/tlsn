@@ -861,7 +861,7 @@ mod tests {
     /// Recomputes the universal no-PSK `derived` salt, guarding the constant.
     #[test]
     fn test_early_derived_constant() {
-        use hmac::{Hmac, Mac};
+        use hmac::{Hmac, KeyInit, Mac};
         use sha2::{Digest, Sha256 as Sha};
 
         let zero = [0u8; 32];
@@ -927,7 +927,7 @@ mod tests {
     }
 
     async fn run_p384_schedule(mode: NetworkMode) {
-        use hmac::{Hmac, Mac};
+        use hmac::{Hmac, KeyInit, Mac};
         use sha2::Sha256;
 
         let mut rng = StdRng::seed_from_u64(10);

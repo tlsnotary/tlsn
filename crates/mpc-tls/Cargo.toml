@@ -55,7 +55,7 @@ mpz-common = { workspace = true, features = ["test-utils"] }
 mpz-ot = { workspace = true, features = ["ideal"] }
 mpz-share-conversion = { workspace = true, features = ["test-utils"] }
 mpz-ideal-vm = { workspace = true }
-ghash_rc = { package = "ghash", version = "0.5" }
+ghash_rc = { package = "ghash", version = "0.6" }
 
 bincode = { workspace = true }
 rstest = { workspace = true }

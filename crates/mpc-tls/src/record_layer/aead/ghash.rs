@@ -378,8 +378,7 @@ impl From<GhashError> for AeadError {
 mod tests {
     use super::*;
     use ghash_rc::{
-        GHash as GhashReference,
-        universal_hash::{KeyInit, UniversalHash as UniversalHashReference},
+        GHash as GhashReference, universal_hash::UniversalHash as UniversalHashReference,
     };
     use mpz_common::context::test_st_context;
     use mpz_core::Block;

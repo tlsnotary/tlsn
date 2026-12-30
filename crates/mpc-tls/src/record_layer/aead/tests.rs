@@ -1,9 +1,6 @@
 use super::*;
 use crate::{Role, record_layer::TagData};
-use aes_gcm::{
-    Aes128Gcm,
-    aead::{AeadInPlace, NewAead},
-};
+use aes_gcm::{Aes128Gcm, KeyInit, aead::AeadInOut};
 use mpz_common::Context;
 use mpz_common::{Task, context::test_st_context};
 use mpz_core::Block;
@@ -438,7 +435,7 @@ async fn test_aes_gcm_encrypt_tls13() {
     }
     let mut expected_ct = msg.clone();
     let expected_tag = Aes128Gcm::new(&key.into())
-        .encrypt_in_place_detached(&nonce.into(), &aad, &mut expected_ct)
+        .encrypt_inout_detached(&nonce.into(), &aad, expected_ct.as_mut_slice().into())
         .unwrap();
 
     assert_eq!(ct, expected_ct);
@@ -534,7 +531,7 @@ fn expected(
 
     let mut payload = msg.to_vec();
     let tag = aes
-        .encrypt_in_place_detached(&nonce.into(), aad, &mut payload)
+        .encrypt_inout_detached(&nonce.into(), aad, payload.as_mut_slice().into())
         .unwrap();
 
     (payload, tag.to_vec())

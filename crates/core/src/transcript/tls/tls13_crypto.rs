@@ -6,11 +6,8 @@
 //! secrets), 16-byte keys and 12-byte IVs throughout.
 
 use aead::Payload as AeadPayload;
-use aes_gcm::{
-    Aes128Gcm, NewAead,
-    aead::{Aead, generic_array::GenericArray},
-};
-use hmac::{Hmac, Mac};
+use aes_gcm::{Aes128Gcm, aead::Aead};
+use hmac::{Hmac, KeyInit, Mac};
 use sha2::{Digest, Sha256};
 use tls_core::cipher::{TAG_LEN, make_tls13_aad};
 
@@ -131,7 +128,7 @@ pub fn decrypt_record_inner(
     let cipher = Aes128Gcm::new_from_slice(key).expect("key is 16 bytes");
     cipher
         .decrypt(
-            GenericArray::from_slice(&nonce),
+            &nonce.into(),
             AeadPayload {
                 msg: record_body,
                 aad: &aad,
@@ -180,7 +177,7 @@ pub fn seal_record_inner(
     let cipher = Aes128Gcm::new_from_slice(key).expect("key is 16 bytes");
     cipher
         .encrypt(
-            GenericArray::from_slice(&nonce),
+            &nonce.into(),
             AeadPayload {
                 msg: inner,
                 aad: &aad,

@@ -7,11 +7,11 @@
 use std::fmt::Debug;
 
 use mpz_fields::Field;
-use p256::{EncodedPoint, PublicKey as P256PublicKey, SecretKey as P256SecretKey};
-use p384::{
-    EncodedPoint as P384EncodedPoint, PublicKey as P384PublicKey, SecretKey as P384SecretKey,
+use p256::{
+    PublicKey as P256PublicKey, Sec1Point as P256Sec1Point, SecretKey as P256SecretKey,
+    elliptic_curve::Generate,
 };
-use rand06_compat::Rand0_6CompatExt;
+use p384::{PublicKey as P384PublicKey, Sec1Point as P384Sec1Point, SecretKey as P384SecretKey};
 
 use crate::{Curve, KeyExchangeError};
 
@@ -82,7 +82,7 @@ impl KeyExchangeField for mpz_fields::p256::P256 {
     }
 
     fn random_secret() -> Self::SecretKey {
-        P256SecretKey::random(&mut rand::rng().compat())
+        P256SecretKey::generate_from_rng(&mut rand::rng())
     }
 
     fn public_key(secret: &Self::SecretKey) -> Self::PublicKey {
@@ -94,7 +94,7 @@ impl KeyExchangeField for mpz_fields::p256::P256 {
     }
 
     fn key_to_sec1(key: &Self::PublicKey) -> Vec<u8> {
-        EncodedPoint::from(*key).to_bytes().to_vec()
+        P256Sec1Point::from(*key).to_bytes().to_vec()
     }
 
     fn key_combine(
@@ -113,7 +113,7 @@ impl KeyExchangeField for mpz_fields::p256::P256 {
         // shared-secret wrapper so we can extract both coordinates.
         let shared = (peer.to_projective() * secret.to_nonzero_scalar().as_ref()).to_affine();
         let point =
-            EncodedPoint::from(P256PublicKey::from_affine(shared).map_err(KeyExchangeError::key)?);
+            P256Sec1Point::from(P256PublicKey::from_affine(shared).map_err(KeyExchangeError::key)?);
 
         let x = point
             .x()
@@ -155,7 +155,7 @@ impl KeyExchangeField for mpz_fields::p384::P384 {
     }
 
     fn random_secret() -> Self::SecretKey {
-        P384SecretKey::random(&mut rand::rng().compat())
+        P384SecretKey::generate_from_rng(&mut rand::rng())
     }
 
     fn public_key(secret: &Self::SecretKey) -> Self::PublicKey {
@@ -167,7 +167,7 @@ impl KeyExchangeField for mpz_fields::p384::P384 {
     }
 
     fn key_to_sec1(key: &Self::PublicKey) -> Vec<u8> {
-        P384EncodedPoint::from(*key).to_bytes().to_vec()
+        P384Sec1Point::from(*key).to_bytes().to_vec()
     }
 
     fn key_combine(
@@ -183,9 +183,8 @@ impl KeyExchangeField for mpz_fields::p384::P384 {
         peer: &Self::PublicKey,
     ) -> Result<[Self; 2], KeyExchangeError> {
         let shared = (peer.to_projective() * secret.to_nonzero_scalar().as_ref()).to_affine();
-        let point = P384EncodedPoint::from(
-            P384PublicKey::from_affine(shared).map_err(KeyExchangeError::key)?,
-        );
+        let point =
+            P384Sec1Point::from(P384PublicKey::from_affine(shared).map_err(KeyExchangeError::key)?);
 
         let x = point
             .x()

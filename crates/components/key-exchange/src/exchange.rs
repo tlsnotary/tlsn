@@ -651,10 +651,11 @@ mod tests {
         IdealShareConvertReceiver, IdealShareConvertSender, ideal_share_convert,
     };
     use mpz_vm_core::{CallableExt, Execute};
-    use p256::{EncodedPoint, NonZeroScalar, PublicKey, SecretKey};
+    use p256::{
+        NonZeroScalar, PublicKey, Sec1Point as EncodedPoint, SecretKey, elliptic_curve::Generate,
+    };
     use rand::rngs::StdRng;
     use rand_core::SeedableRng;
-    use rand06_compat::Rand0_6CompatExt;
     use rstest::*;
 
     impl<F: KeyExchangeField, C0, C1> MpcKeyExchange<F, C0, C1> {
@@ -668,15 +669,15 @@ mod tests {
 
     #[tokio::test]
     async fn test_key_exchange() {
-        let mut rng = StdRng::seed_from_u64(0).compat();
+        let mut rng = StdRng::seed_from_u64(0);
         let (mut ctx_a, mut ctx_b) = test_st_context(8);
         let mut gen_vm = IdealVm::new();
         let mut ev = IdealVm::new();
 
-        let leader_private_key = SecretKey::random(&mut rng);
-        let follower_private_key = SecretKey::random(&mut rng);
+        let leader_private_key = SecretKey::generate_from_rng(&mut rng);
+        let follower_private_key = SecretKey::generate_from_rng(&mut rng);
 
-        let server_secret_key = &NonZeroScalar::random(&mut rng);
+        let server_secret_key = &NonZeroScalar::generate_from_rng(&mut rng);
         let server_public_key = PublicKey::from_secret_scalar(server_secret_key);
 
         let expected_client_public_key = PublicKey::from_affine(
@@ -753,14 +754,14 @@ mod tests {
     /// without any VM resources, and the VM is allocated afterwards.
     #[tokio::test]
     async fn test_key_exchange_split_alloc() {
-        let mut rng = StdRng::seed_from_u64(0).compat();
+        let mut rng = StdRng::seed_from_u64(0);
         let (mut ctx_a, mut ctx_b) = test_st_context(8);
         let mut gen_vm = IdealVm::new();
         let mut ev = IdealVm::new();
 
-        let leader_private_key = SecretKey::random(&mut rng);
-        let follower_private_key = SecretKey::random(&mut rng);
-        let server_secret_key = &NonZeroScalar::random(&mut rng);
+        let leader_private_key = SecretKey::generate_from_rng(&mut rng);
+        let follower_private_key = SecretKey::generate_from_rng(&mut rng);
+        let server_secret_key = &NonZeroScalar::generate_from_rng(&mut rng);
         let server_public_key = PublicKey::from_secret_scalar(server_secret_key);
 
         let expected_client_public_key = PublicKey::from_affine(
@@ -884,7 +885,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_compute_ec_shares() {
-        let mut rng = StdRng::seed_from_u64(0).compat();
+        let mut rng = StdRng::seed_from_u64(0);
         let (mut ctx_leader, mut ctx_follower) = test_st_context(8);
         let (leader_converter_0, follower_converter_0) = ideal_share_convert(Block::ZERO);
         let (follower_converter_1, leader_converter_1) = ideal_share_convert(Block::ZERO);
@@ -894,9 +895,9 @@ mod tests {
         let follower_converter_0 = Arc::new(Mutex::new(follower_converter_0));
         let follower_converter_1 = Arc::new(Mutex::new(follower_converter_1));
 
-        let leader_private_key = SecretKey::random(&mut rng);
-        let follower_private_key = SecretKey::random(&mut rng);
-        let server_private_key = NonZeroScalar::random(&mut rng);
+        let leader_private_key = SecretKey::generate_from_rng(&mut rng);
+        let follower_private_key = SecretKey::generate_from_rng(&mut rng);
+        let server_private_key = NonZeroScalar::generate_from_rng(&mut rng);
         let server_public_key = PublicKey::from_secret_scalar(&server_private_key);
 
         let client_public_key = PublicKey::from_affine(
@@ -958,10 +959,10 @@ mod tests {
         let mut gen_vm = IdealVm::new();
         let mut ev = IdealVm::new();
 
-        let leader_private_key = SecretKey::random(&mut rng.compat_by_ref());
-        let follower_private_key = SecretKey::random(&mut rng.compat_by_ref());
+        let leader_private_key = SecretKey::generate_from_rng(&mut rng);
+        let follower_private_key = SecretKey::generate_from_rng(&mut rng);
         let server_public_key =
-            PublicKey::from_secret_scalar(&NonZeroScalar::random(&mut rng.compat_by_ref()));
+            PublicKey::from_secret_scalar(&NonZeroScalar::generate_from_rng(&mut rng));
         let expected_client_public_key = PublicKey::from_affine(
             (leader_private_key.public_key().to_projective()
                 + follower_private_key.public_key().to_projective())

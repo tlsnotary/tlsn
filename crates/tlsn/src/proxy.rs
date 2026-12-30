@@ -392,7 +392,7 @@ mod tests {
     use super::{InspectReader, VerifyDataCheck};
     use aes::{
         Aes128,
-        cipher::{BlockEncrypt, KeyInit},
+        cipher::{BlockCipherEncrypt, KeyInit},
     };
     use cipher::Cipher;
     use futures::AsyncReadExt;

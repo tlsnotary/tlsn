@@ -23,7 +23,7 @@
 
 use std::sync::{Arc, Mutex, OnceLock};
 
-use hmac::{Hmac, Mac};
+use hmac::{Hmac, KeyInit, Mac};
 use rustls::{
     CipherSuiteCommon, SupportedCipherSuite, Tls13CipherSuite,
     crypto::{

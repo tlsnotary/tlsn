@@ -1,4 +1,4 @@
-use aes_gcm::{Aes128Gcm, NewAead, aead::AeadMutInPlace};
+use aes_gcm::{Aes128Gcm, KeyInit, aead::AeadInOut};
 use mpz_core::bitvec::BitVec;
 use mpz_memory_core::{
     Array, DecodeFutureTyped,
@@ -286,7 +286,7 @@ impl AesGcm {
         let key = key.as_ref().expect("leader knows key");
         let iv = iv.as_ref().expect("leader knows iv");
 
-        let mut aes_gcm = Aes128Gcm::new(key.into());
+        let aes_gcm = Aes128Gcm::new(key.into());
 
         let full_iv = match iv {
             ReadyIv::Tls12(iv) => {
@@ -311,13 +311,12 @@ impl AesGcm {
             }
         };
 
+        let tag: &aes_gcm::Tag = tag
+            .as_slice()
+            .try_into()
+            .map_err(|_| MpcTlsError::record_layer("invalid tag length"))?;
         aes_gcm
-            .decrypt_in_place_detached(
-                (&full_iv).into(),
-                &aad,
-                &mut ciphertext,
-                tag.as_slice().into(),
-            )
+            .decrypt_inout_detached(&full_iv.into(), &aad, ciphertext.as_mut_slice().into(), tag)
             .map_err(|_| MpcTlsError::record_layer("tag verification failed"))?;
 
         Ok(ciphertext)
@@ -327,7 +326,7 @@ impl AesGcm {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use aes_gcm::{Aes128Gcm, NewAead, aead::AeadMutInPlace};
+    use aes_gcm::{Aes128Gcm, KeyInit, aead::AeadInOut};
 
     #[test]
     fn test_aes_gcm_local() {
@@ -346,13 +345,13 @@ mod tests {
             iv: Some(ReadyIv::Tls12(iv)),
         };
 
-        let mut aes_gcm = Aes128Gcm::new(&key.into());
+        let aes_gcm = Aes128Gcm::new(&key.into());
 
         let msg = b"hello world";
 
         let mut ciphertext = msg.to_vec();
         let tag = aes_gcm
-            .encrypt_in_place_detached(&nonce.into(), &aad, &mut ciphertext)
+            .encrypt_inout_detached(&nonce.into(), &aad, ciphertext.as_mut_slice().into())
             .unwrap();
 
         let decrypted = aes_gcm_local
@@ -390,7 +389,7 @@ mod tests {
             .for_each(|(nonce, pad)| *nonce ^= pad);
         let mut ciphertext = msg.to_vec();
         let tag = Aes128Gcm::new(&key.into())
-            .encrypt_in_place_detached(&nonce.into(), aad, &mut ciphertext)
+            .encrypt_inout_detached(&nonce.into(), aad, ciphertext.as_mut_slice().into())
             .unwrap();
         (ciphertext, tag.to_vec())
     }

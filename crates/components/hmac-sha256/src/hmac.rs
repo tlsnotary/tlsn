@@ -371,7 +371,7 @@ fn compress_block(block: [u8; 64]) -> [u32; 8] {
     ];
 
     let mut state = SHA256_IV;
-    sha2::compress256(&mut state, &[block.into()]);
+    sha2::block_api::compress256(&mut state, &[block]);
     state
 }
 
