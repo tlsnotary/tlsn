@@ -22,7 +22,7 @@ use tlsn::{
 };
 use tlsn_server_fixture::{
     SupportedProtocolVersion, TLS12_ONLY, TLS13_ONLY, bind_with_kx_group, bind_with_versions,
-    bind_with_versions_and_cert,
+    bind_with_versions_and_cert, bind_with_versions_and_client_auth,
 };
 use tlsn_server_fixture_certs::{
     CA_CERT_DER, SERVER_ECDSA_P384_CERT_DER, SERVER_ECDSA_P384_KEY_DER,
@@ -44,6 +44,7 @@ use utils::{VerifierObservation, finish_prover, run_prover_mpc, run_prover_proxy
 async fn run_proxy_e2e(
     server_versions: &'static [&'static SupportedProtocolVersion],
     tls_version: TlsVersion,
+    client_auth: bool,
 ) -> VerifierObservation {
     let config = ProxyTlsConfig::builder()
         .server_name(DnsName::try_from(SERVER_DOMAIN).unwrap())
@@ -76,10 +77,17 @@ async fn run_proxy_e2e(
     tokio::spawn(session_v_driver);
 
     let (client_socket, server_socket) = tokio::io::duplex(2 << 16);
-    let server_task = tokio::spawn(bind_with_versions(server_socket.compat(), server_versions));
+    let server_task = if client_auth {
+        tokio::spawn(bind_with_versions_and_client_auth(
+            server_socket.compat(),
+            server_versions,
+        ))
+    } else {
+        tokio::spawn(bind_with_versions(server_socket.compat(), server_versions))
+    };
 
     let prover_fut = async {
-        let prover = run_prover_proxy(config, prover, false).await;
+        let prover = run_prover_proxy(config, prover, client_auth).await;
         finish_prover(prover).await
     };
 
@@ -117,13 +125,20 @@ fn assert_happy_path(obs: &VerifierObservation) {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn test_mpc_tls12() {
-    test_mpc_tls12_with_curves(Curve::P256.into(), None, true).await;
+    test_mpc_tls12_with_curves(Curve::P256.into(), None, true, false).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore]
 async fn test_mpc_tls13() {
-    test_mpc_tls13_with_curves(Curves::default(), None, NetworkSetting::Latency, true).await;
+    test_mpc_tls13_with_curves(
+        Curves::default(),
+        None,
+        NetworkSetting::Latency,
+        true,
+        false,
+    )
+    .await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -134,7 +149,7 @@ async fn test_proxy_tls12() {
         Err(_) => warn!("tracing subscriber already set up"),
     };
 
-    let obs = run_proxy_e2e(TLS12_ONLY, TlsVersion::V1_2).await;
+    let obs = run_proxy_e2e(TLS12_ONLY, TlsVersion::V1_2, false).await;
 
     assert_eq!(obs.version, TlsVersion::V1_2);
     assert!(matches!(obs.cert_binding, CertBinding::V1_2(_)));
@@ -149,7 +164,7 @@ async fn test_proxy_tls13() {
         Err(_) => warn!("tracing subscriber already set up"),
     };
 
-    let obs = run_proxy_e2e(TLS13_ONLY, TlsVersion::V1_3).await;
+    let obs = run_proxy_e2e(TLS13_ONLY, TlsVersion::V1_3, false).await;
 
     assert_eq!(obs.version, TlsVersion::V1_3);
     assert!(
@@ -157,6 +172,53 @@ async fn test_proxy_tls13() {
         "expected a TLS 1.3 certificate binding"
     );
     assert_happy_path(&obs);
+}
+
+// Client authentication matrix: TLS 1.2/1.3 × Proxy/MPC.
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore]
+async fn test_proxy_tls12_client_auth() {
+    match tracing_subscriber::fmt::try_init() {
+        Ok(_) => info!("set up tracing subscriber"),
+        Err(_) => warn!("tracing subscriber already set up"),
+    };
+
+    let obs = run_proxy_e2e(TLS12_ONLY, TlsVersion::V1_2, true).await;
+
+    assert_eq!(obs.version, TlsVersion::V1_2);
+    assert!(matches!(obs.cert_binding, CertBinding::V1_2(_)));
+    assert_happy_path(&obs);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore]
+async fn test_proxy_tls13_client_auth() {
+    match tracing_subscriber::fmt::try_init() {
+        Ok(_) => info!("set up tracing subscriber"),
+        Err(_) => warn!("tracing subscriber already set up"),
+    };
+
+    let obs = run_proxy_e2e(TLS13_ONLY, TlsVersion::V1_3, true).await;
+
+    assert_eq!(obs.version, TlsVersion::V1_3);
+    assert!(
+        matches!(obs.cert_binding, CertBinding::V1_3(_)),
+        "expected a TLS 1.3 certificate binding"
+    );
+    assert_happy_path(&obs);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore]
+async fn test_mpc_tls12_client_auth() {
+    test_mpc_tls12_with_curves(Curve::P256.into(), None, true, true).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore]
+async fn test_mpc_tls13_client_auth() {
+    test_mpc_tls13_with_curves(Curves::default(), None, NetworkSetting::Latency, true, true).await;
 }
 
 // Extended curve/network configurations.
@@ -168,6 +230,7 @@ async fn test_mpc_tls12_dual_curve() {
         [Curve::P256, Curve::P384].into(),
         Some(NamedGroup::secp384r1),
         true,
+        false,
     )
     .await;
 }
@@ -180,6 +243,7 @@ async fn test_mpc_tls13_dual_curve() {
         Some(NamedGroup::secp384r1),
         NetworkSetting::Latency,
         true,
+        false,
     )
     .await;
 }
@@ -192,6 +256,7 @@ async fn test_mpc_tls13_p384() {
         Curve::P384.into(),
         Some(NamedGroup::secp384r1),
         NetworkSetting::Bandwidth,
+        false,
         false,
     )
     .await;
@@ -206,6 +271,7 @@ async fn test_mpc_tls13_p384_reduced() {
         Some(NamedGroup::secp384r1),
         NetworkSetting::Latency,
         false,
+        false,
     )
     .await;
 }
@@ -219,6 +285,7 @@ async fn test_mpc_tls13_p384_deferred() {
         Some(NamedGroup::secp384r1),
         NetworkSetting::Bandwidth,
         true,
+        false,
     )
     .await;
 }
@@ -229,13 +296,20 @@ async fn test_mpc_tls13_p384_deferred() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore]
 async fn test_mpc_tls12_online() {
-    test_mpc_tls12_with_curves(Curve::P256.into(), None, false).await;
+    test_mpc_tls12_with_curves(Curve::P256.into(), None, false, false).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore]
 async fn test_mpc_tls13_online() {
-    test_mpc_tls13_with_curves(Curves::default(), None, NetworkSetting::Latency, false).await;
+    test_mpc_tls13_with_curves(
+        Curves::default(),
+        None,
+        NetworkSetting::Latency,
+        false,
+        false,
+    )
+    .await;
 }
 
 /// TLS 1.2 with a P-384 ECDSA server certificate.
@@ -250,6 +324,7 @@ async fn test_mpc_tls12_ecdsa_p384_server_cert() {
         Curve::P256.into(),
         None,
         true,
+        false,
         Some((SERVER_ECDSA_P384_CERT_DER, SERVER_ECDSA_P384_KEY_DER)),
     )
     .await;
@@ -259,14 +334,23 @@ async fn test_mpc_tls12_with_curves(
     curves: Curves,
     server_kx_group: Option<NamedGroup>,
     defer_decryption: bool,
+    client_auth: bool,
 ) {
-    test_mpc_tls12_with_curves_and_server(curves, server_kx_group, defer_decryption, None).await;
+    test_mpc_tls12_with_curves_and_server(
+        curves,
+        server_kx_group,
+        defer_decryption,
+        client_auth,
+        None,
+    )
+    .await;
 }
 
 async fn test_mpc_tls12_with_curves_and_server(
     curves: Curves,
     server_kx_group: Option<NamedGroup>,
     defer_decryption: bool,
+    client_auth: bool,
     server_cert: Option<(&'static [u8], &'static [u8])>,
 ) {
     match tracing_subscriber::fmt::try_init() {
@@ -321,17 +405,26 @@ async fn test_mpc_tls12_with_curves_and_server(
 
     let (client_socket, server_socket) = tokio::io::duplex(2 << 16);
     let server_task = tokio::spawn(async move {
-        match server_cert {
-            Some((cert_der, key_der)) => {
-                bind_with_versions_and_cert(server_socket.compat(), TLS12_ONLY, cert_der, key_der)
+        if client_auth {
+            bind_with_versions_and_client_auth(server_socket.compat(), TLS12_ONLY).await
+        } else {
+            match server_cert {
+                Some((cert_der, key_der)) => {
+                    bind_with_versions_and_cert(
+                        server_socket.compat(),
+                        TLS12_ONLY,
+                        cert_der,
+                        key_der,
+                    )
                     .await
+                }
+                None => bind_with_kx_group(server_socket.compat(), server_kx_group).await,
             }
-            None => bind_with_kx_group(server_socket.compat(), server_kx_group).await,
         }
     });
 
     let prover_fut = async {
-        let prover = run_prover_mpc(config, prover, client_socket, false).await;
+        let prover = run_prover_mpc(config, prover, client_socket, client_auth).await;
         finish_prover(prover).await
     };
 
@@ -362,6 +455,7 @@ async fn test_mpc_tls13_with_curves(
     server_kx_group: Option<NamedGroup>,
     network: NetworkSetting,
     defer_decryption: bool,
+    client_auth: bool,
 ) {
     match tracing_subscriber::fmt::try_init() {
         Ok(_) => info!("set up tracing subscriber"),
@@ -415,13 +509,20 @@ async fn test_mpc_tls13_with_curves(
     tokio::spawn(session_v_driver);
 
     let (client_socket, server_socket) = tokio::io::duplex(2 << 16);
-    let server_task = match server_kx_group {
-        Some(group) => tokio::spawn(bind_with_kx_group(server_socket.compat(), Some(group))),
-        None => tokio::spawn(bind_with_versions(server_socket.compat(), TLS13_ONLY)),
+    let server_task = if client_auth {
+        tokio::spawn(bind_with_versions_and_client_auth(
+            server_socket.compat(),
+            TLS13_ONLY,
+        ))
+    } else {
+        match server_kx_group {
+            Some(group) => tokio::spawn(bind_with_kx_group(server_socket.compat(), Some(group))),
+            None => tokio::spawn(bind_with_versions(server_socket.compat(), TLS13_ONLY)),
+        }
     };
 
     let prover_fut = async {
-        let prover = run_prover_mpc(config, prover, client_socket, false).await;
+        let prover = run_prover_mpc(config, prover, client_socket, client_auth).await;
         finish_prover(prover).await
     };
 
@@ -467,7 +568,7 @@ async fn test_proxy_version_matrix() {
 
     for (server_versions, expected) in cases {
         info!("exact version matrix: expecting {:?}", expected);
-        let obs = run_proxy_e2e(server_versions, *expected).await;
+        let obs = run_proxy_e2e(server_versions, *expected, false).await;
 
         assert_eq!(
             obs.version, *expected,
