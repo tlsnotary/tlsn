@@ -90,7 +90,7 @@ pub(crate) fn phash(key: Vec<u8>, seed: &[u8], iterations: usize) -> Vec<u8> {
 /// Cleartext reference for [`KeySchedule13`](crate::KeySchedule13), built on
 /// RustCrypto `hmac`/`sha2` to stay independent of the helpers above.
 pub(crate) mod tls13 {
-    use hmac::{Hmac, Mac};
+    use hmac::{Hmac, KeyInit, Mac};
     use sha2::{Digest, Sha256};
 
     /// All node values from `handshake_secret` down to the application
@@ -165,7 +165,7 @@ pub(crate) mod tls13 {
 
     fn hmac(key: &[u8], msg: &[u8]) -> [u8; 32] {
         let mut mac =
-            <Hmac<Sha256> as Mac>::new_from_slice(key).expect("hmac accepts any key length");
+            <Hmac<Sha256> as KeyInit>::new_from_slice(key).expect("hmac accepts any key length");
         mac.update(msg);
         mac.finalize().into_bytes().into()
     }
@@ -210,15 +210,18 @@ pub(crate) fn compute_inner_local(mut key: Vec<u8>, msg: &[u8]) -> [u32; 8] {
 
 pub(crate) fn compress_256(mut state: [u32; 8], msg: &[u8]) -> [u32; 8] {
     use sha2::{
-        compress256,
+        block_api::compress256,
         digest::{
+            array::Array,
             block_buffer::{BlockBuffer, Eager},
-            generic_array::typenum::U64,
+            consts::U64,
         },
     };
 
     let mut buffer = BlockBuffer::<U64, Eager>::default();
-    buffer.digest_blocks(msg, |b| compress256(&mut state, b));
+    buffer.digest_blocks(msg, |b| {
+        compress256(&mut state, Array::cast_slice_to_core(b))
+    });
     state
 }
 

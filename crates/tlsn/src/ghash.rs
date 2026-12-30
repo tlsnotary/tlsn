@@ -2,10 +2,7 @@
 
 // This module belongs in tls/core. It was moved out here temporarily.
 
-use ghash::{
-    GHash,
-    universal_hash::{KeyInit, UniversalHash as UniversalHashReference},
-};
+use ghash::{GHash, universal_hash::UniversalHash as UniversalHashReference};
 
 /// Computes a GHASH tag.
 pub(crate) fn ghash(aad: &[u8], ciphertext: &[u8], key: &[u8; 16]) -> [u8; 16] {

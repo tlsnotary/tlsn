@@ -104,7 +104,7 @@ impl PublicKey {
                     (a.to_projective() + b.to_projective()).to_affine(),
                 )
                 .map_err(KeyExchangeError::key)?;
-                p256::EncodedPoint::from(sum).to_bytes().to_vec()
+                p256::Sec1Point::from(sum).to_bytes().to_vec()
             }
             Curve::P384 => {
                 let a =
@@ -115,7 +115,7 @@ impl PublicKey {
                     (a.to_projective() + b.to_projective()).to_affine(),
                 )
                 .map_err(KeyExchangeError::key)?;
-                p384::EncodedPoint::from(sum).to_bytes().to_vec()
+                p384::Sec1Point::from(sum).to_bytes().to_vec()
             }
         };
 

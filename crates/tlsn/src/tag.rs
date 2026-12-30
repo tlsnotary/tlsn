@@ -237,13 +237,10 @@ enum ErrorRepr {
 mod tests {
     use super::*;
 
-    use aes::{
-        Aes128 as AesCipher,
-        cipher::{BlockEncrypt, KeyInit as _},
-    };
+    use aes::{Aes128 as AesCipher, cipher::BlockCipherEncrypt};
     use aes_gcm::{
-        Aes128Gcm, Key, Nonce,
-        aead::{Aead, NewAead, Payload},
+        Aes128Gcm, KeyInit,
+        aead::{Aead, Nonce, Payload},
     };
     use mpz_common::context::test_st_context;
     use mpz_ideal_vm::IdealVm;
@@ -276,10 +273,11 @@ mod tests {
         aad: &[u8],
         plaintext: &[u8],
     ) -> (Vec<u8>, Vec<u8>) {
-        let cipher = Aes128Gcm::new(Key::from_slice(&key));
+        let cipher = Aes128Gcm::new(&key.into());
+        let nonce: Nonce<Aes128Gcm> = nonce12.into();
         let mut out = cipher
             .encrypt(
-                Nonce::from_slice(&nonce12),
+                &nonce,
                 Payload {
                     msg: plaintext,
                     aad,

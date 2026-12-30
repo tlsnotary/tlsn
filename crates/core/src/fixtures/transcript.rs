@@ -1,9 +1,7 @@
 //! Transcript fixtures for testing.
 
 use aead::Payload as AeadPayload;
-use aes_gcm::{Aes128Gcm, NewAead, aead::Aead};
-#[allow(deprecated)]
-use generic_array::GenericArray;
+use aes_gcm::{Aes128Gcm, KeyInit, aead::Aead};
 use rand::{RngExt, SeedableRng, rngs::StdRng};
 use tls_core::msgs::{
     base::Payload,
@@ -175,12 +173,10 @@ fn aes_gcm_encrypt(
     let mut nonce = [0u8; 12];
     nonce[..4].copy_from_slice(&iv);
     nonce[4..].copy_from_slice(&explicit_nonce);
-    #[allow(deprecated)]
-    let nonce = GenericArray::from_slice(&nonce);
     let cipher = Aes128Gcm::new_from_slice(&key).unwrap();
 
     // ciphertext will have the MAC appended
-    let ciphertext = cipher.encrypt(nonce, payload).unwrap();
+    let ciphertext = cipher.encrypt(&nonce.into(), payload).unwrap();
 
     // prepend the explicit nonce
     let mut nonce_ct_mac = vec![0u8; 0];
