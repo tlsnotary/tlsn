@@ -8,7 +8,7 @@ use serde::Deserialize;
 use tracing::Level;
 use tracing_subscriber::{filter::FilterFn, layer::SubscriberExt, util::SubscriberInitExt};
 use tsify::Tsify;
-use wasm_tracing::{WASMLayer, WASMLayerConfigBuilder};
+use wasm_tracing::{WasmLayer, WasmLayerConfig};
 
 // ---------------------------------------------------------------------------
 // Tsify wrapper types (wasm_bindgen API surface)
@@ -103,14 +103,13 @@ pub(crate) fn init_logging(config: Option<LoggingConfig>) {
     // Convert to platform-agnostic config and build the filter.
     let core_config: tlsn_sdk_core::logging::LoggingConfig = config.unwrap_or_default().into();
 
-    let wasm_layer_config = WASMLayerConfigBuilder::new()
-        .set_report_logs_in_timings(false) // avoid performance.mark (Node.js compat)
-        .set_max_level(Level::TRACE) // let FilterFn handle actual filtering
-        .build();
+    let mut wasm_layer_config = WasmLayerConfig::new();
+    wasm_layer_config.set_report_logs_in_timings(false); // avoid performance.mark (Node.js compat)
+    wasm_layer_config.set_max_level(Level::TRACE); // let FilterFn handle actual filtering
 
     tracing_subscriber::registry()
         .with(FilterFn::new(tlsn_sdk_core::logging::filter(core_config)))
-        .with(WASMLayer::new(wasm_layer_config))
+        .with(WasmLayer::new(wasm_layer_config))
         .init();
 
     // WASM-specific panic hook.

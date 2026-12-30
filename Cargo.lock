@@ -7345,9 +7345,9 @@ checksum = "9ab365ce29ba0232367502b2894556ae77a9c214d33dbf453fdba7f586905918"
 
 [[package]]
 name = "wasm-tracing"
-version = "0.1.0"
+version = "2.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6a803aa26a82c9ae061024a9b692b1429b6a66cf6059b298a7bd3fa2fe5a0fcf"
+checksum = "11ab253baf6d3772bbdb37a0966b67d37ab80657ccd1a084b4d7b3de3232375d"
 dependencies = [
  "tracing",
  "tracing-subscriber",
