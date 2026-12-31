@@ -1,6 +1,6 @@
 [package]
 name = "tlsn-formats"
-version = "0.1.0-beta.2-pre"
+version = "0.1.0-beta.2"
 edition = "2024"
 
 [lints]

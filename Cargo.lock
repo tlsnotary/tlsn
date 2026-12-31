@@ -6229,7 +6229,7 @@ dependencies = [
 
 [[package]]
 name = "tlsn"
-version = "0.1.0-beta.2-pre"
+version = "0.1.0-beta.2"
 dependencies = [
  "aes",
  "aes-gcm",
@@ -6291,7 +6291,7 @@ dependencies = [
 
 [[package]]
 name = "tlsn-attestation"
-version = "0.1.0-beta.2-pre"
+version = "0.1.0-beta.2"
 dependencies = [
  "alloy-primitives",
  "alloy-signer",
@@ -6317,7 +6317,7 @@ dependencies = [
 
 [[package]]
 name = "tlsn-cipher"
-version = "0.1.0-beta.2-pre"
+version = "0.1.0-beta.2"
 dependencies = [
  "aes",
  "async-trait",
@@ -6334,7 +6334,7 @@ dependencies = [
 
 [[package]]
 name = "tlsn-core"
-version = "0.1.0-beta.2-pre"
+version = "0.1.0-beta.2"
 dependencies = [
  "aead",
  "aes-gcm",
@@ -6378,7 +6378,7 @@ version = "0.0.0"
 
 [[package]]
 name = "tlsn-deap"
-version = "0.1.0-beta.2-pre"
+version = "0.1.0-beta.2"
 dependencies = [
  "async-trait",
  "futures",
@@ -6426,7 +6426,7 @@ dependencies = [
 
 [[package]]
 name = "tlsn-formats"
-version = "0.1.0-beta.2-pre"
+version = "0.1.0-beta.2"
 dependencies = [
  "bytes",
  "rstest",
@@ -6523,7 +6523,7 @@ dependencies = [
 
 [[package]]
 name = "tlsn-hmac-sha256"
-version = "0.1.0-beta.2-pre"
+version = "0.1.0-beta.2"
 dependencies = [
  "criterion",
  "hex",
@@ -6544,7 +6544,7 @@ dependencies = [
 
 [[package]]
 name = "tlsn-key-exchange"
-version = "0.1.0-beta.2-pre"
+version = "0.1.0-beta.2"
 dependencies = [
  "async-trait",
  "derive_builder 0.12.0",
@@ -6572,7 +6572,7 @@ dependencies = [
 
 [[package]]
 name = "tlsn-mpc-tls"
-version = "0.1.0-beta.2-pre"
+version = "0.1.0-beta.2"
 dependencies = [
  "aes-gcm",
  "async-trait",
@@ -6626,7 +6626,7 @@ dependencies = [
 
 [[package]]
 name = "tlsn-sdk-core"
-version = "0.1.0-beta.2-pre"
+version = "0.1.0-beta.2"
 dependencies = [
  "bytes",
  "futures",
@@ -6680,7 +6680,7 @@ version = "0.0.0"
 
 [[package]]
 name = "tlsn-tls-core"
-version = "0.1.0-beta.2-pre"
+version = "0.1.0-beta.2"
 dependencies = [
  "futures",
  "hmac 0.13.0",
@@ -6699,7 +6699,7 @@ dependencies = [
 
 [[package]]
 name = "tlsn-wasm"
-version = "0.1.0-beta.2-pre"
+version = "0.1.0-beta.2"
 dependencies = [
  "console_error_panic_hook",
  "futures",
