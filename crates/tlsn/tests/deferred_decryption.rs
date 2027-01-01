@@ -626,13 +626,9 @@ async fn deferred_response_close_notify_then_fin_completes_case(plan: &Plan) {
     verifier.unwrap();
 }
 
-/// Known limitation: the close_notify is queued behind deferred application
-/// data, so the prover never observes the peer's TLS close when TCP stays open.
-///
-/// This path is pending an upstream fix where close_notify is recognized even
-/// with deferred decryption. Unignore once that fix lands.
+/// The close_notify is queued behind deferred application data, and the
+/// prover must still observe the peer's TLS close when TCP stays open.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "pending upstream fix: recognize close_notify under deferred decryption"]
 async fn deferred_response_close_notify_open_completes() {
     let mut harness = connect(true, RESPONSE, ServerClose::CloseNotifyOpen).await;
 

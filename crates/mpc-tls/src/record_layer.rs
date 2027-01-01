@@ -369,6 +369,17 @@ impl RecordLayer {
             && self.decrypted_buffer.is_empty()
     }
 
+    /// Returns whether an alert record is waiting to be decrypted.
+    ///
+    /// With deferred decryption an alert that follows application data stays
+    /// queued behind it. Its content type is public, but its description is
+    /// only known once the record is decrypted.
+    pub(crate) fn has_pending_alert(&self) -> bool {
+        self.decrypt_buffer
+            .iter()
+            .any(|op| op.typ == ContentType::Alert)
+    }
+
     pub(crate) fn wants_flush(&self) -> bool {
         !self.encrypt_buffer.is_empty() || !self.decrypt_buffer.is_empty()
     }

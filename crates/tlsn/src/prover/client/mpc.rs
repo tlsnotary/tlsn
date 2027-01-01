@@ -293,7 +293,7 @@ impl TlsClient for MpcTlsClient {
             State::Active { mut inner } => {
                 trace!("inner client is active");
                 self.handshaking = inner.tls.is_handshaking();
-                if inner.tls.received_close_notify() {
+                if inner.peer_closed() {
                     self.close.mark_peer_closed();
                 }
                 let decrypt = self.decrypt.is_decrypting();
@@ -335,7 +335,7 @@ impl TlsClient for MpcTlsClient {
                     // If the peer closed its TLS write side, still send our own
                     // close_notify before closing our side. Skipping this makes
                     // the peer observe an abrupt EOF.
-                    let peer_sent_close_notify = inner.tls.received_close_notify();
+                    let peer_sent_close_notify = inner.peer_closed();
                     let client_close_requested = self.close.close_requested();
 
                     if inner.client_closed
@@ -398,7 +398,7 @@ impl TlsClient for MpcTlsClient {
                 match fut.as_mut().poll(cx)? {
                     Poll::Ready(inner) => {
                         self.handshaking = inner.tls.is_handshaking();
-                        if inner.tls.received_close_notify() {
+                        if inner.peer_closed() {
                             self.close.mark_peer_closed();
                         }
                         self.state = State::Active { inner };
@@ -649,6 +649,12 @@ impl InnerState {
             tls13_handshake_raw,
             tls13_handshake_secrets,
         ))
+    }
+
+    /// Returns whether the peer has closed its TLS write side, including an
+    /// alert still queued behind deferred application data.
+    fn peer_closed(&self) -> bool {
+        self.tls.received_close_notify() || self.tls.has_pending_alert()
     }
 
     fn is_record_layer_empty(&self) -> bool {
